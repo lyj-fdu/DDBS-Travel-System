@@ -45,6 +45,7 @@ class System:
 
     def __enter__(self):
         self.startAll()
+        self.waitAllAlive()
         logging.info("System is running. Press Ctrl+C to terminate.")
         return self
 

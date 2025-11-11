@@ -41,7 +41,7 @@ RM_URLS = {
 class WorkflowController:
     """
     流程控制器(Workflow Controller, WC)
-    * 维护活动事务集合, 提供事务接口以及管理员/用户的操作接口, 连接各资源管理器(Resource Manager, RM)和事务管理器(Transaction Manager, TM)
+    * 维护活动事务集合, 提供事务接口以及管理员/查询/预定的操作接口, 连接各资源管理器(Resource Manager, RM)和事务管理器(Transaction Manager, TM)
     * 可能存在宕机异常
     """
     def __init__(self):
@@ -79,9 +79,6 @@ class WorkflowController:
     def start(self) -> int:
         """
         Start a new transaction, and return its transaction id.
-
-        Returns:
-            int: A unique transaction ID > 0. Raise if error.
         """
         xid = self._call_tm("/start")
         with self._lock:
@@ -126,24 +123,25 @@ class WorkflowController:
     # 管理员接口
     # ============================================================
 
-    def addFlight(self, xid: int, flightNum: str, numSeats: int, price: int):
+    def addFlight(self, xid: int, flightNum: str, numSeats: int, price: int) -> bool:
         """
-        Add seats to a flight. In general this will be used to create
+        Add seats to a flight.  In general this will be used to create
         a new flight, but it should be possible to add seats to an
-        existing flight. Adding to an existing flight should overwrite
+        existing flight.  Adding to an existing flight should overwrite
         the current price of the available seats.
 
         Args:
             xid (int): id of transaction.
             flightNum (str): flight number, cannot be null.
-            numSeats (int): number of seats to be added to the flight. (>=0)
-            price (int): price of each seat.
+            numSeats (int): number of seats to be added to the flight.(>=0)
+            price (int): price of each seat. If price < 0, don't overwrite the current price; leave price at 0 if price<0 for very first add for this flight.
 
-        Raises:
-            Exception: if invalid args or failure occurs.
+        Returns:
+            bool: true on success, false on failure. (flightNum==null; numSeats<0...)
         """
         if not flightNum or numSeats < 0:
-            raise Exception(f"addFlight invalid arguments. Expected (flightNum not null, numSeats >= 0), got (flightNum={flightNum}, numSeats={numSeats})")
+            logging.warning(f"addFlight invalid arguments. Expected (flightNum not null, numSeats >= 0), got (flightNum={flightNum}, numSeats={numSeats})")
+            return False
         row_dict = self._call_rm("FLIGHTS", "/read", json={"xid": xid, "key": flightNum})
         if row_dict is None:
             self._call_rm("FLIGHTS", "/create", json={
@@ -154,8 +152,9 @@ class WorkflowController:
             updatedAvail = int(row_dict["numAvail"]) + numSeats
             self._call_rm("FLIGHTS", "/update", json={
                 "xid": xid, "row_dict": Flight(flightNum, updatedPrice, updatedSeats, updatedAvail).to_dict()})
+        return True
 
-    def deleteFlight(self, xid: int, flightNum: str):
+    def deleteFlight(self, xid: int, flightNum: str) -> bool:
         """
         Delete an entire flight.
         Should fail if a customer has a reservation on this flight.
@@ -164,31 +163,42 @@ class WorkflowController:
             xid (int): id of transaction.
             flightNum (str): flight number, cannot be null.
 
-        Raises:
-            Exception: if flight doesn't exist or has reservations.
+        Returns:
+            bool: true on success, false on failure. (flight doesn't exist;has reservations...)
         """
         if not flightNum:
-            raise Exception(f"deleteFlight invalid arguments. Expected (flightNum not null), got (flightNum={flightNum})")
+            logging.warning(f"deleteFlight invalid arguments. Expected (flightNum not null), got (flightNum={flightNum})")
+            return False
         row_dict = self._call_rm("FLIGHTS", "/read", json={"xid": xid, "key": flightNum})
         if row_dict is None:
-            raise Exception(f"deleteFlight failed. flightNum={flightNum} not exists")
+            logging.warning(f"deleteFlight failed. flightNum={flightNum} not exists")
+            return False
         numSeats = int(row_dict["numSeats"])
         numAvail = int(row_dict["numAvail"])
         if numSeats != numAvail:
-            raise Exception(f"deleteFlight failed. already have reservations (numSeats={numSeats}, numAvail={numAvail})")
+            logging.warning(f"deleteFlight failed. already have reservations (numSeats={numSeats}, numAvail={numAvail})")
+            return False
         self._call_rm("FLIGHTS", "/delete", json={"xid": xid, "key": flightNum})
+        return True
 
-    def addRooms(self, xid: int, location: str, numRooms: int, price: int):
+    def addRooms(self, xid: int, location: str, numRooms: int, price: int) -> bool:
         """
         Add rooms to a location.
         This should look a lot like addFlight, only keyed on a location
         instead of a flight number.
 
-        Raises:
-            Exception: if location==null; numRooms<0...
+        Args:
+            xid (int): id of transaction.
+            location (str): location identifier.
+            numRooms (int): number of rooms to be added to the location.
+            price (int): price per room.
+
+        Returns:
+            bool: true on success, false on failure. (location==null; numRooms<0...)
         """
         if not location or numRooms < 0:
-            raise Exception(f"addRooms invalid arguments. Expected (location not null, numRooms >= 0), got (location={location}, numRooms={numRooms})")
+            logging.warning(f"addRooms invalid arguments. Expected (location not null, numRooms >= 0), got (location={location}, numRooms={numRooms})")
+            return False
         row_dict = self._call_rm("HOTELS", "/read", json={"xid": xid, "key": location})
         if row_dict is None:
             self._call_rm("HOTELS", "/create", json={
@@ -199,38 +209,56 @@ class WorkflowController:
             updatedAvail = int(row_dict["numAvail"]) + numRooms
             self._call_rm("HOTELS", "/update", json={
                 "xid": xid, "row_dict": Hotel(location, updatedPrice, updatedRooms, updatedAvail).to_dict()})
+        return True
 
-    def deleteRooms(self, xid: int, location: str, numRooms: int):
+    def deleteRooms(self, xid: int, location: str, numRooms: int) -> bool:
         """
         Delete rooms from a location.
-        This subtracts from both the total and the available room count
-        (rooms not allocated to a customer). It should fail if it
+        This subtracts from both the toal and the available room count
+        (rooms not allocated to a customer).  It should fail if it
         would make the count of available rooms negative.
 
-        Raises:
-            Exception: if location doesn't exist; numRooms<0; not enough available rooms...
+        Args:
+            xid (int): id of transaction.
+            location (str): location identifier.
+            numRooms (int): number of rooms to delete.
+
+        Returns:
+            bool: true on success, false on failure. (location doesn't exist; numRooms<0; not enough available rooms...)
         """
         if not location or numRooms < 0:
-            raise Exception(f"deleteRooms invalid arguments. Expected (location not null), got (location={location})")
+            logging.warning(f"deleteRooms invalid arguments. Expected (location not null), got (location={location})")
+            return False
         row_dict = self._call_rm("HOTELS", "/read", json={"xid": xid, "key": location})
         if row_dict is None:
-            raise Exception(f"deleteRooms failed. location={location} not exists")
+            logging.warning(f"deleteRooms failed. location={location} not exists")
+            return False
         if int(row_dict["numAvail"]) < numRooms:
-            raise Exception(f"deleteRooms failed. not enough available rooms (numAvail={int(row_dict['numAvail'])} < numDelete={numRooms})")
+            logging.warning(f"deleteRooms failed. not enough available rooms (numAvail={int(row_dict['numAvail'])} < numDelete={numRooms})")
+            return False
         updatedRooms = int(row_dict["numRooms"]) - numRooms
         updatedAvail = int(row_dict["numAvail"]) - numRooms
         self._call_rm("HOTELS", "/update", json={
             "xid": xid, "row_dict": Hotel(location, int(row_dict["price"]), updatedRooms, updatedAvail).to_dict()})
-    def addCars(self, xid: int, location: str, numCars: int, price: int):
+        return True
+
+    def addCars(self, xid: int, location: str, numCars: int, price: int) -> bool:
         """
         Add cars to a location.
         Cars have the same semantics as hotels (see addRooms).
 
-        Raises:
-            Exception: if location==null or numCars<0.
+        Args:
+            xid (int): id of transaction.
+            location (str): car rental location.
+            numCars (int): number of cars to add.
+            price (int): price per car.
+
+        Returns:
+            bool: true on success, false on failure.
         """
         if not location or numCars < 0:
-            raise Exception(f"addCars invalid arguments. Expected (location not null, numCars >= 0), got (location={location}, numCars={numCars})")
+            logging.warning(f"addCars invalid arguments. Expected (location not null, numCars >= 0), got (location={location}, numCars={numCars})")
+            return False
         row_dict = self._call_rm("CARS", "/read", json={"xid": xid, "key": location})
         if row_dict is None:
             self._call_rm("CARS", "/create", json={
@@ -241,45 +269,60 @@ class WorkflowController:
             updatedAvail = int(row_dict["numAvail"]) + numCars
             self._call_rm("CARS", "/update", json={
                 "xid": xid, "row_dict": Car(location, updatedPrice, updatedCars, updatedAvail).to_dict()})
+        return True
 
-    def deleteCars(self, xid: int, location: str, numCars: int):
+    def deleteCars(self, xid: int, location: str, numCars: int) -> bool:
         """
         Delete cars from a location.
         Cars have the same semantics as hotels.
 
-        Raises:
-            Exception: if location doesn't exist; numCars<0; not enough available cars.
+        Args:
+            xid (int): id of transaction.
+            location (str): car rental location.
+            numCars (int): number of cars to delete.
+
+        Returns:
+            bool: true on success, false on failure.
         """
         if not location or numCars < 0:
-            raise Exception(f"deleteCars invalid arguments. Expected (location not null), got (location={location})")
+            logging.warning(f"deleteCars invalid arguments. Expected (location not null), got (location={location})")
+            return False
         row_dict = self._call_rm("CARS", "/read", json={"xid": xid, "key": location})
         if row_dict is None:
-            raise Exception(f"deleteCars failed. location={location} not exists")
+            logging.warning(f"deleteCars failed. location={location} not exists")
+            return False
         if int(row_dict["numAvail"]) < numCars:
-            raise Exception(f"deleteCars failed. not enough available cars (numAvail={int(row_dict['numAvail'])} < numDelete={numCars})")
+            logging.warning(f"deleteCars failed. not enough available cars (numAvail={int(row_dict['numAvail'])} < numDelete={numCars})")
+            return False
         updatedCars = int(row_dict["numCars"]) - numCars
         updatedAvail = int(row_dict["numAvail"]) - numCars
         self._call_rm("CARS", "/update", json={
             "xid": xid, "row_dict": Car(location, int(row_dict["price"]), updatedCars, updatedAvail).to_dict()})
-    
-    def newCustomer(self, xid: int, custName: str):
+        return True
+
+    def newCustomer(self, xid: int, custName: str) -> bool:
         """
-        Add a new customer to database. Should return if
+        Add a new customer to database.  Should return success if
         customer already exists.
 
         Args:
             xid (int): id of transaction.
             custName (str): name of customer.
+
+        Returns:
+            bool: true on success, false on failure.
         """
         if not custName:
-            raise Exception(f"newCustomer invalid arguments. Expected (custName not null), got (custName={custName})")
+            logging.warning(f"newCustomer invalid arguments. Expected (custName not null), got (custName={custName})")
+            return False
         row_dict = self._call_rm("RESERVATIONS", "/read", json={"xid": xid, "key": custName})
         if row_dict is not None:
-            return
+            return True
         self._call_rm("RESERVATIONS", "/create", json={
             "xid": xid, "row_dict": Reservation(custName).to_dict()})
-        
-    def deleteCustomer(self, xid: int, custName: str):
+        return True
+
+    def deleteCustomer(self, xid: int, custName: str) -> bool:
         """
         Delete this customer and un-reserve associated reservations.
 
@@ -287,14 +330,16 @@ class WorkflowController:
             xid (int): id of transaction.
             custName (str): name of customer.
 
-        Raises:
-            Exception: if custName==null or doesn't exist.
+        Returns:
+            bool: true on success, false on failure. (custName==null or doesn't exist...)
         """
         if not custName:
-            raise Exception(f"deleteCustomer invalid arguments. Expected (custName not null), got (custName={custName})")
+            logging.warning(f"deleteCustomer invalid arguments. Expected (custName not null), got (custName={custName})")
+            return False
         row_dict = self._call_rm("RESERVATIONS", "/read", json={"xid": xid, "key": custName})
         if row_dict is None:
-            raise Exception(f"deleteCustomer failed. custName={custName} not exists")
+            logging.warning(f"deleteCustomer failed. custName={custName} not exists")
+            return False
         self._call_rm("RESERVATIONS", "/delete", json={"xid": xid, "key": custName})
         for resvRecord in row_dict["resvRecords"]:
             resvType = Reservation.getResvType(resvRecord)
@@ -311,14 +356,13 @@ class WorkflowController:
                 row_dict = self._call_rm("CARS", "/read", json={"xid": xid, "key": resvKey})
                 row_dict["numAvail"] += 1
                 self._call_rm("CARS", "/update", json={"xid": xid, "row_dict": row_dict})
-            else:
-                raise Exception(f"deleteCustomer failed. resvType={resvType} not supports")
+        return True
     
     # ============================================================
-    # 用户接口
+    # 查询接口
     # ============================================================
 
-    def queryFlight(self, xid: int, flightNum: str) -> int | None:
+    def queryFlight(self, xid: int, flightNum: str) -> int:
         """
         Return the number of empty seats on a flight.
 
@@ -327,89 +371,117 @@ class WorkflowController:
             flightNum (str): flight number.
 
         Returns:
-            int | None: number of empty seats on the flight, or None if flightNum==null or doesn't exist.
+            int: # empty seats on the flight. (-1 if flightNum==null or doesn't exist)
         """
         if not flightNum:
-            return None
+            return -1
         row_dict = self._call_rm("FLIGHTS", "/read", json={"xid": xid, "key": flightNum})
-        return None if row_dict is None else int(row_dict["numAvail"])
+        return -1 if row_dict is None else int(row_dict["numAvail"])
 
-    def queryFlightPrice(self, xid: int, flightNum: str) -> int | None:
+    def queryFlightPrice(self, xid: int, flightNum: str) -> int:
         """
         Return the price of a seat on this flight.
 
+        Args:
+            xid (int): id of transaction.
+            flightNum (str): flight number.
+
         Returns:
-            int | None: price or None if flightNum==null or doesn't exist.
+            int: price of seat, -1 if flightNum==null or doesn't exist.
         """
         if not flightNum:
-            return None
+            return -1
         row_dict = self._call_rm("FLIGHTS", "/read", json={"xid": xid, "key": flightNum})
-        return None if row_dict is None else int(row_dict["price"])
+        return -1 if row_dict is None else int(row_dict["price"])
 
-    def queryRooms(self, xid: int, location: str) -> int | None:
+    def queryRooms(self, xid: int, location: str) -> int:
         """
         Return the number of rooms available at a location.
 
+        Args:
+            xid (int): id of transaction.
+            location (str): location identifier.
+
         Returns:
-            int | None: available rooms, or None if location invalid.
+            int: available rooms, -1 if location doesn't exist.
         """
         if not location:
-            return None
+            return -1
         row_dict = self._call_rm("HOTELS", "/read", json={"xid": xid, "key": location})
-        return None if row_dict is None else int(row_dict["numAvail"])
+        return -1 if row_dict is None else int(row_dict["numAvail"])
 
-    def queryRoomsPrice(self, xid: int, location: str) -> int | None:
+    def queryRoomsPrice(self, xid: int, location: str) -> int:
         """
         Return the price of rooms at this location.
 
+        Args:
+            xid (int): id of transaction.
+            location (str): location identifier.
+
         Returns:
-            int | None: room price or None if location invalid.
+            int: price of rooms, -1 if location doesn't exist.
         """
         if not location:
-            return None
+            return -1
         row_dict = self._call_rm("HOTELS", "/read", json={"xid": xid, "key": location})
-        return None if row_dict is None else int(row_dict["price"])
+        return -1 if row_dict is None else int(row_dict["price"])
 
-    def queryCars(self, xid: int, location: str) -> int | None:
+    def queryCars(self, xid: int, location: str) -> int:
         """
         Return the number of cars available at a location.
 
+        Args:
+            xid (int): id of transaction.
+            location (str): car rental location.
+
         Returns:
-            int | None: available cars, or None if location invalid.
+            int: available cars, -1 if location doesn't exist.
         """
         if not location:
-            return None
+            return -1
         row_dict = self._call_rm("CARS", "/read", json={"xid": xid, "key": location})
-        return None if row_dict is None else int(row_dict["numAvail"])
+        return -1 if row_dict is None else int(row_dict["numAvail"])
 
-    def queryCarsPrice(self, xid: int, location: str) -> int | None:
+    def queryCarsPrice(self, xid: int, location: str) -> int:
         """
         Return the price of rental cars at this location.
 
+        Args:
+            xid (int): id of transaction.
+            location (str): car rental location.
+
         Returns:
-            int | None: car price or None if location invalid.
+            int: price of cars, -1 if location doesn't exist.
         """
         if not location:
-            return None
+            return -1
         row_dict = self._call_rm("CARS", "/read", json={"xid": xid, "key": location})
-        return None if row_dict is None else int(row_dict["price"])
+        return -1 if row_dict is None else int(row_dict["price"])
 
-    def queryCustomerBill(self, xid: int, custName: str) -> int | None:
+    def queryCustomerBill(self, xid: int, custName: str) -> int:
         """
         Return the total price of all reservations held for a customer.
 
+        Args:
+            xid (int): id of transaction.
+            custName (str): name of customer.
+
         Returns:
-            int | None: total price, or None if custName==null or doesn't exist.
+            int: total bill, -1 if custName==null or doesn't exist.
         """
         if not custName:
-            return None
+            return -1
         row_dict = self._call_rm("RESERVATIONS", "/read", json={"xid": xid, "key": custName})
         if row_dict is None:
-            return None
+            return -1
         total = sum(Reservation.getPrice(resvRecord) for resvRecord in row_dict["resvRecords"])
         return total
     
-    def reserveFlight(self, xid: int, custName: str, flightNum: str):
+    # ============================================================
+    # 预定接口
+    # ============================================================
+
+    def reserveFlight(self, xid: int, custName: str, flightNum: str) -> bool:
         """
         Reserve a flight on behalf of this customer.
 
@@ -418,26 +490,29 @@ class WorkflowController:
             custName (str): name of customer.
             flightNum (str): flight number.
 
-        Raises:
-            Exception: if cust or flight doesn't exist; or no seats left.
+        Returns:
+            bool: true on success, false on failure. (cust or flight doesn't exist; no seats left...)
         """
         if not custName or not flightNum:
-            raise Exception(f"reserveFlight invalid arguments. Expected (custName not null, flightNum not null), got (custName={custName}, flightNum={flightNum})")
+            logging.warning(f"reserveFlight invalid arguments. Expected (custName not null, flightNum not null), got (custName={custName}, flightNum={flightNum})")
+            return False
         flight = self._call_rm("FLIGHTS", "/read", json={"xid": xid, "key": flightNum})
         reservation = self._call_rm("RESERVATIONS", "/read", json={"xid": xid, "key": custName})
-        if reservation is None:
-            raise Exception(f"reserveFlight failed. custName={custName} not exists")
-        if flight is None:
-            raise Exception(f"reserveFlight failed. flightNum={flightNum} not exists")
-        if int(flight["numAvail"]) <= 0:
-            raise Exception(f"reserveFlight failed. no seats left (numAvail={flight['numAvail']})")
+        if reservation is None or flight is None or int(flight["numAvail"]) <= 0:
+            return False
+        for resvRecord in reservation["resvRecords"]:
+            if Reservation.getResvType(resvRecord) == Reservation.Type.FLIGHT and Reservation.getResvKey(resvRecord) == flightNum:
+                logging.warning(f"reserveFlight failed. already reserved flightNum={flightNum}")
+                return False
         flight["numAvail"] -= 1
         self._call_rm("FLIGHTS", "/update", json={"xid": xid, "row_dict": flight})
         updatedReservation = Reservation(reservation["custName"], reservation["resvRecords"])
         updatedReservation.book(Reservation.Type.FLIGHT, flightNum, int(flight["price"]))
         self._call_rm("RESERVATIONS", "/update", json={
             "xid": xid, "row_dict": updatedReservation.to_dict()})
-    def reserveCar(self, xid: int, custName: str, location: str):
+        return True
+
+    def reserveCar(self, xid: int, custName: str, location: str) -> bool:
         """
         Reserve a car for this customer at the specified location.
 
@@ -446,27 +521,28 @@ class WorkflowController:
             custName (str): name of customer.
             location (str): car rental location.
 
-        Raises:
-            Exception: if cust or car doesn't exist, or no cars available.
+        Returns:
+            bool: true on success, false on failure.
         """
         if not custName or not location:
-            raise Exception(f"reserveCar invalid arguments. Expected (custName not null, location not null), got (custName={custName}, location={location})")
+            return False
         car = self._call_rm("CARS", "/read", json={"xid": xid, "key": location})
         reservation = self._call_rm("RESERVATIONS", "/read", json={"xid": xid, "key": custName})
-        if reservation is None:
-            raise Exception(f"reserveCar failed. custName={custName} not exists")
-        if car is None:
-            raise Exception(f"reserveCar failed. flightNum={location} not exists")
-        if int(car["numAvail"]) <= 0:
-            raise Exception(f"reserveCar failed. no seats left (numAvail={car['numAvail']})")
+        if reservation is None or car is None or int(car["numAvail"]) <= 0:
+            return False
+        for resvRecord in reservation["resvRecords"]:
+            if Reservation.getResvType(resvRecord) == Reservation.Type.CAR and Reservation.getResvKey(resvRecord) == location:
+                logging.warning(f"reserveCar failed. already reserved location={location}")
+                return False
         car["numAvail"] -= 1
         self._call_rm("CARS", "/update", json={"xid": xid, "row_dict": car})
         updatedReservation = Reservation(reservation["custName"], reservation["resvRecords"])
         updatedReservation.book(Reservation.Type.CAR, location, int(car["price"]))
         self._call_rm("RESERVATIONS", "/update", json={
             "xid": xid, "row_dict": updatedReservation.to_dict()})
+        return True
 
-    def reserveRoom(self, xid: int, custName: str, location: str):
+    def reserveRoom(self, xid: int, custName: str, location: str) -> bool:
         """
         Reserve a room for this customer at the specified location.
 
@@ -475,47 +551,86 @@ class WorkflowController:
             custName (str): name of customer.
             location (str): hotel location.
 
-        Raises:
-            Exception: if customer or hotel doesn't exist, or no rooms left.
+        Returns:
+            bool: true on success, false on failure.
         """
         if not custName or not location:
-            raise Exception(f"reserveRoom invalid arguments. Expected (custName not null, location not null), got (custName={custName}, location={location})")
+            return False
         hotel = self._call_rm("HOTELS", "/read", json={"xid": xid, "key": location})
         reservation = self._call_rm("RESERVATIONS", "/read", json={"xid": xid, "key": custName})
-        if reservation is None:
-            raise Exception(f"reserveRoom failed. custName={custName} not exists")
-        if hotel is None:
-            raise Exception(f"reserveRoom failed. flightNum={location} not exists")
-        if int(hotel["numAvail"]) <= 0:
-            raise Exception(f"reserveRoom failed. no seats left (numAvail={hotel['numAvail']})")
+        if reservation is None or hotel is None or int(hotel["numAvail"]) <= 0:
+            return False
+        for resvRecord in reservation["resvRecords"]:
+            if Reservation.getResvType(resvRecord) == Reservation.Type.HOTEL and Reservation.getResvKey(resvRecord) == location:
+                logging.warning(f"reserveRoom failed. already reserved location={location}")
+                return False
         hotel["numAvail"] -= 1
         self._call_rm("HOTELS", "/update", json={"xid": xid, "row_dict": hotel})
         updatedReservation = Reservation(reservation["custName"], reservation["resvRecords"])
         updatedReservation.book(Reservation.Type.HOTEL, location, int(hotel["price"]))
         self._call_rm("RESERVATIONS", "/update", json={
             "xid": xid, "row_dict": updatedReservation.to_dict()})
+        return True
 
-    def reserveItinerary(self, xid: int, custName: str, flightNumList: list[str], location: str, needCar: bool, needRoom: bool):
+    def reserveItinerary(self, xid: int, custName: str, flightNumList: list[str], location: str, needCar: bool, needRoom: bool) -> bool:
         """
         Reserve an entire itinerary on behalf of this customer.
 
         Args:
             xid (int): id of transaction.
             custName (str): name of customer.
-            flightNumList (list[str]): list of flight numbers.
+            flightNumList (list[str]): list of String flight numbers.
             location (str): location of car & hotel, if needed.
             needCar (bool): whether itinerary includes a car reservation.
             needRoom (bool): whether itinerary includes a hotel reservation.
 
-        Raises:
-            Exception: if any needed flights, car, or room doesn't exist or is not available.
+        Returns:
+            bool: true on success, false on failure. (Any needed flights/car/room doesn't exist or not available...)
         """
+        if not custName or not isinstance(flightNumList, list):
+            logging.warning(f"reserveItinerary invalid args: custName={custName}, flightNumList={flightNumList}")
+            return False
+        reservation = self._call_rm("RESERVATIONS", "/read", json={"xid": xid, "key": custName})
+        if reservation is None:
+            logging.warning(f"reserveItinerary failed. customer {custName} not found.")
+            return False
         for flightNum in flightNumList:
-            self.reserveFlight(xid, custName, flightNum)
-        if needCar:
-            self.reserveCar(xid, custName, location)
+            flight = self._call_rm("FLIGHTS", "/read", json={"xid": xid, "key": flightNum})
+            if flight is None or int(flight["numAvail"]) <= 0:
+                logging.warning(f"reserveItinerary failed. flight {flightNum} unavailable or not found.")
+                return False
+        hotel = None
+        car = None
         if needRoom:
-            self.reserveRoom(xid, custName, location)
+            hotel = self._call_rm("HOTELS", "/read", json={"xid": xid, "key": location})
+            if hotel is None or int(hotel["numAvail"]) <= 0:
+                logging.warning(f"reserveItinerary failed. hotel at {location} unavailable or not found.")
+                return False
+        if needCar:
+            car = self._call_rm("CARS", "/read", json={"xid": xid, "key": location})
+            if car is None or int(car["numAvail"]) <= 0:
+                logging.warning(f"reserveItinerary failed. car rental at {location} unavailable or not found.")
+                return False
+        updatedReservation = Reservation(reservation["custName"], reservation["resvRecords"])
+        for flightNum in flightNumList:
+            flight = self._call_rm("FLIGHTS", "/read", json={"xid": xid, "key": flightNum})
+            if flight is None or int(flight["numAvail"]) <= 0:
+                logging.warning(f"reserveItinerary flight {flightNum} became unavailable mid-process.")
+                return False
+            flight["numAvail"] -= 1
+            self._call_rm("FLIGHTS", "/update", json={"xid": xid, "row_dict": flight})
+            updatedReservation.book(Reservation.Type.FLIGHT, flightNum, int(flight["price"]))
+        if needRoom and hotel:
+            hotel["numAvail"] -= 1
+            self._call_rm("HOTELS", "/update", json={"xid": xid, "row_dict": hotel})
+            updatedReservation.book(Reservation.Type.HOTEL, location, int(hotel["price"]))
+        if needCar and car:
+            car["numAvail"] -= 1
+            self._call_rm("CARS", "/update", json={"xid": xid, "row_dict": car})
+            updatedReservation.book(Reservation.Type.CAR, location, int(car["price"]))
+        self._call_rm("RESERVATIONS", "/update", json={
+            "xid": xid, "row_dict": updatedReservation.to_dict()})
+        return True
 
     # ============================================================
     # 测试接口
