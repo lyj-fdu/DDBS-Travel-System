@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 source .env
 
-python src/tester/ClientTester.py
+python src/ClientDemo.py
 

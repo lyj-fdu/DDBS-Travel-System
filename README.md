@@ -20,3 +20,17 @@ pj/src/
     ├── LockManagerTester.py  ← 测试并发锁逻辑
     ├── SnapshotTester.py     ← 测试快照事务机制
     └── SystemTester.py       ← 系统级集成测试
+
+
+
+数据库中的关系表: 
+* FLIGHTS(flightNum, price, numSeats, numAvail)
+* HOTELS(location, price, numRooms, numAvail)
+* CARS(location, price, numCars, numAvail)
+* RESERVATIONS(custName, resvRecords(a list of (resvType, resvKey, price)))
+   * 由于只有行级锁, 因此把(resvType, resvKey, price)存成一个list
+
+一些假设: 
+1. 只有一个航空公司, 一个航班(flightNum)上所有座位的价格相同
+2. 每个地点(location)只有一个旅馆/租车行, 同一地点所有房间/车价格相同
+

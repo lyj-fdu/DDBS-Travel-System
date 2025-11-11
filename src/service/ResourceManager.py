@@ -1,11 +1,3 @@
-"""
-资源管理器 (Resource Manager, RM)
-* 每个 RM 管理一个 Table 涉及到的所有增删改查操作（CURD），但不做事务的逻辑检查（由Workflow Controller完成）
-* 每个事务对该 Table 的 CURD 通过 Snapshot 代理完成，Snapshot 已通过读写锁实现了并发访问控制并保证了事务的原子性
-* 提供给 Transaction Manager 两阶段提交（2PC） 的接口（prepare/commit/abort）
-* 可能存在死锁异常和宕机异常
-"""
-
 from __future__ import annotations
 import os
 import threading
@@ -24,24 +16,34 @@ from storage.Snapshot import Snapshot
 
 
 load_dotenv(override=True)
-WAL_LOGS_DIR = str(os.getenv("WAL_LOGS_DIR", "data/wal_logs"))
-TM_PORT = str(os.getenv("TM_PORT", "8001"))
-TM_URL = f"http://localhost:{TM_PORT}"
+LOG_LEVEL         = str(os.getenv("LOG_LEVEL",           "INFO"))
+WAL_LOGS_DIR      = str(os.getenv("WAL_LOGS_DIR",        "data/wal_logs"))
 TIMEOUT_CONNECT_S = float(os.getenv("TIMEOUT_CONNECT_S", "15.0"))
+TM_PORT           = str(os.getenv("TM_PORT",             "8001"))
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL),
+    format="%(levelname)s:     [%(asctime)s] %(message)s",
+)
+TM_URL = f"http://localhost:{TM_PORT}"
 
 
 class ResourceManager:
-    """线程安全的资源管理器。不检查合法性。"""
-
+    """
+    资源管理器(Resource Manager, RM)
+    * 每个RM管理一个Table上的所有操作(CURD/提交/回滚), 通过Snapshot确保原子性(A)和隔离性(I)
+    * 提供给流程控制器(Workflow Controller, WC)CURD接口, 但不检查CURD的业务合法性(由WC完成)
+    * 提供给事务管理器(Transaction Manager, TM)prepare/commit/abort接口(2PC), 通过WAL确保持久性(D)
+    * 可能存在死锁异常和宕机异常
+    """
     def __init__(self, table_name: str):
         self.table_name = table_name.upper()
 
-        # 事务操作管理
+        # 事务管理
         self._table = Table(self.table_name)      # 用于初始化Snapshot
         self._lock_manager = LockManager()        # 用于初始化Snapshot
         self._snapshots: dict[int, Snapshot] = {} # xid -> Snapshot
         self._log_file = Path(WAL_LOGS_DIR) / f"RM_{self.table_name}.json" # 存储Prepared Snapshots
-        self._lock = threading.RLock()  # 保护_log_file。_snapshots不需要加锁，因为不同xid操纵不同的Snapshot，同一xid串行
+        self._lock = threading.RLock()  # 保护_log_file和_snapshots(同一xid串行无需加锁)
 
         # FastAPI
         self._app = FastAPI(title=f"RM_{self.table_name}")
@@ -52,9 +54,10 @@ class ResourceManager:
         self._recover()
         logging.info(f"[RM_{self.table_name}] recovered")
 
-    # ===================================================
+    # ============================================================
     # 启动入口
-    # ===================================================
+    # ============================================================
+
     def run(self, port: int):
         logging.info(f"[RM_{self.table_name}] starting on port {port} ...")
         uvicorn.run(self._app, host="127.0.0.1", port=port)
@@ -62,115 +65,125 @@ class ResourceManager:
     # ============================================================
     # 被Workflow Controller调用的方法
     # ============================================================
-    def create(self, xid: int, row_dict: dict) -> None:
-        """插入新行。"""
+
+    def create(self, xid: int, row_dict: dict):
+        """插入新行"""
+        # 同一xid串行无需加锁
         self._start(xid)
         self._snapshots[xid].create(row_dict)
-    
-    def update(self, xid: int, row_dict: dict) -> None:
-        """更新已有的行。"""
+
+    def update(self, xid: int, row_dict: dict):
+        """更新已有的行"""
+        # 同一xid串行无需加锁
         self._start(xid)
         self._snapshots[xid].update(row_dict)
-    
+
     def read(self, xid: int, key: str) -> dict | None:
-        """根据主键查找一行。"""
+        """根据主键查找一行"""
+        # 同一xid串行无需加锁
         self._start(xid)
         snapshot = self._snapshots[xid]
         row = snapshot.read(key)
         if row is None:
             return None
         return row.to_dict()
-    
-    def delete(self, xid: int, key: str) -> None:
-        """删除指定主键的行。"""
+
+    def delete(self, xid: int, key: str):
+        """删除指定主键的行"""
+        # 同一xid串行无需加锁
         self._start(xid)
         self._snapshots[xid].delete(key)
 
-    def dieNow(self) -> None:
-        """故障宕机"""
+    def dieNow(self):
+        """模拟故障宕机"""
         logging.info(f"[RM_{self.table_name}] shutdown")
         os._exit(1)
     
-    # ===================================================
+    # ============================================================
     # 被Transaction Manager调用的方法
-    # ===================================================
-    def prepare(self, xid: int) -> None:
-        """写入 prepare 日志，未落盘则会失败"""
-        if xid not in self._snapshots:
-            return
-        self._add_to_log(xid)
+    # ============================================================
 
-    def commit(self, xid: int) -> None:
-        """提交事务，并删除prepare日志"""
-        if xid not in self._snapshots:
-            return
-        self._snapshots[xid].commit()
-        self._remove_from_log(xid)
-        self._snapshots.pop(xid)
+    def prepare(self, xid: int):
+        """写日志, 未落盘则会失败"""
+        with self._lock:
+            if xid not in self._snapshots:
+                return
+            log = self._load_log()
+            log[xid] = self._snapshots[xid].to_dict()
+            self._save_log(log)
+            logging.info(f"[RM_{self.table_name}] xid={xid} prepared")
 
-    def abort(self, xid: int) -> None:
-        """回滚事务，并删除prepare日志"""
-        if xid not in self._snapshots:
-            return
-        self._remove_from_log(xid)
-        self._snapshots[xid].abort()
-        self._snapshots.pop(xid)
-     
+    def commit(self, xid: int):
+        """提交事务, 并删除日志"""
+        with self._lock:
+            if xid not in self._snapshots:
+                return
+            self._snapshots[xid].commit()
+            self._finish(xid)
+            logging.info(f"[RM_{self.table_name}] xid={xid} committed")
+
+    def abort(self, xid: int):
+        """回滚事务, 并删除日志"""
+        with self._lock:
+            if xid not in self._snapshots:
+                return
+            self._snapshots[xid].abort()
+            self._finish(xid)
+            logging.info(f"[RM_{self.table_name}] xid={xid} aborted")
+
     # ============================================================
     # 内部方法
     # ============================================================
-    def _start(self, xid: int) -> None:
-        """启动事务。"""
-        if xid not in self._snapshots:
-            # 初始化事务快照
-            self._snapshots[xid] = Snapshot(xid, self._table, self._lock_manager)
-            # 向TM发送enlist请求
-            try:
-                res = requests.post(f"{TM_URL}/enlist", json={"xid": xid, "table_name": self.table_name}, timeout=TIMEOUT_CONNECT_S)
-                if res.status_code != 200:
-                    raise Exception(f"enlist failed: {res.text}")
-            except Exception as e:
-                raise Exception(f"enlist failed: {e}")
-    
+
+    def _save_log(self, log: dict):
+        """(无锁)写日志"""
+        self._log_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._log_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self._log_file)
+
     def _load_log(self) -> dict:
-        """无锁读取持久化日志。"""
+        """(无锁)读日志"""
+        log: dict = {}
         if not self._log_file.exists():
-            self._log_file.parent.mkdir(parents=True, exist_ok=True)
-            self._log_file.write_text("{}", encoding="utf-8")
+            self._save_log(log)
         log = json.loads(self._log_file.read_text(encoding="utf-8"))
         return {int(k): v for k, v in log.items()} # json在dump会将key的int转为str
 
-    def _write_log(self, log: dict) -> None:
-        """无锁写入持久化日志。"""
-        self._log_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._log_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(log, ensure_ascii=False, indent=4), encoding="utf-8")
-        os.replace(tmp, self._log_file)
-
-    def _add_to_log(self, xid: int) -> None:
-        """追加一条事务 prepare 记录。"""
+    def _start(self, xid: int):
+        """启动事务"""
+        isNew = False
         with self._lock:
-            if xid in self._snapshots:
-                log = self._load_log()
-                log[xid] = self._snapshots[xid].to_dict()
-                self._write_log(log)
+            if xid not in self._snapshots:
+                self._snapshots[xid] = Snapshot(xid, self._table, self._lock_manager)
+                isNew = True
+        if isNew:
+            try:
+                res = requests.post(f"{TM_URL}/enlist", json={"xid": xid, "table_name": self.table_name}, timeout=TIMEOUT_CONNECT_S)
+                if res.status_code != 200:
+                    raise Exception(f"enlist TM failed: {res.text}")
+            except Exception as e:
+                raise Exception(f"enlist TM failed: {e}")
+            logging.info(f"[RM_{self.table_name}] xid={xid} started")
 
-    def _remove_from_log(self, xid: int) -> None:
-        """删除指定事务的日志记录。"""
-        with self._lock:
-            log = self._load_log()
-            if xid in log:
-                log.pop(xid)
-                self._write_log(log)
+    def _finish(self, xid: int):
+        """(无锁)结束事务"""
+        if xid in self._snapshots:
+            self._snapshots.pop(xid)
+        log = self._load_log()
+        if xid in log:
+            log.pop(xid)
+            self._save_log(log)
 
     def _response(self, func, **kwargs):
         """捕获异常并返回结果"""
         try:
-            return {"success": True, "data": func(**kwargs)}
+            return {"data": func(**kwargs)}
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"[RM_{self.table_name}] Error: {e}") # 会返回{"detail": ...}
-
+    
     def _define_routes(self):
+        """定义路由"""
         app = self._app
 
         @app.post("/create")
@@ -207,18 +220,19 @@ class ResourceManager:
 
         @app.post("/ping")
         def _ping():
-            return {"success": True}
+            return {}
 
-    def _recover(self) -> None:
-        """从日志恢复未完成事务。"""
+    def _recover(self):
+        """从日志恢复未完成事务(单进程启动无需加锁)"""
         log = self._load_log()
         for xid, snapshot_dict in log.items():
             self._snapshots[xid] = Snapshot.from_dict(snapshot_dict, self._table, self._lock_manager)
 
 
-# ===================================================
+# ============================================================
 # 请求体模型
-# ===================================================
+# ============================================================
+
 class XidBody(BaseModel):
     xid: int
 
@@ -231,9 +245,10 @@ class XidRow(BaseModel):
     row_dict: dict
 
 
-# ===================================================
+# ============================================================
 # 启动入口
-# ===================================================
+# ============================================================
+
 if __name__ == "__main__":
     import sys
     if len(sys.argv) < 3:
