@@ -49,7 +49,10 @@ class TransactionManager:
         self._transactions: dict[int, dict] = {} # xid -> {"state": TransactionState, "tables": list[str]}
         self._log_file = Path(WAL_LOGS_DIR) / "TM.json"
         self._lock = threading.RLock() # 保护_transactions和_log_file
-
+        
+        # 模拟宕机
+        self.dieTime = "NoDie"
+        
         # FastAPI
         self._app = FastAPI(title="TM")
         self._define_routes()
@@ -103,7 +106,7 @@ class TransactionManager:
         """两阶段提交"""
         with self._lock:
             if xid not in self._transactions:
-                raise Exception(f"xid={xid} not found")
+                return
         
         # xid已发起提交, _transactions[xid]不会再被修改
         tables = self._transactions[xid]["tables"]
@@ -111,6 +114,7 @@ class TransactionManager:
         # prepare
         with self._lock:
             self._update(xid, state=TransactionState.PREPARED)
+        is_abort = False
         done = set()
         while len(done) < len(tables):
             for table in list(set(tables) - done):
@@ -122,15 +126,20 @@ class TransactionManager:
                     else:
                         logging.info(f"[TM] {rm_url} vote-abort xid={xid}, aborting ...")
                         self.abort(xid)
-                        return
+                        is_abort = True
+                        break
                 except Exception as e:
                     logging.warning(f"[TM] RM_{table} disconnected, please reconnect immediately!")
                     logging.info(f"[TM] waiting {rm_url} to prepare xid={xid}: {e}")
+            if is_abort:
+                raise Exception(f"abort to commit because {rm_url} vote-abort")
             time.sleep(TIMEOUT_SLEEP_S)
 
         # commit
+        self._maybeDie("BeforeCommit")
         with self._lock:
             self._update(xid, state=TransactionState.COMMITTED)
+        self._maybeDie("AfterCommit")
         done = set()
         while len(done) < len(tables):
             for table in list(set(tables) - done):
@@ -155,7 +164,7 @@ class TransactionManager:
         """回滚"""
         with self._lock:
             if xid not in self._transactions:
-                raise Exception(f"xid={xid} not found")
+                return
 
         # xid已发起回滚, _transactions[xid]不会再被修改
         tables = self._transactions[xid]["tables"]
@@ -183,9 +192,10 @@ class TransactionManager:
             self._finish(xid)
             logging.info(f"[TM] xid={xid} aborted")
 
-    def dieNow(self):
-        logging.info(f"[TM] shutdown")
-        os._exit(1)
+    def setDieTime(self, dieTime: str):
+        """设置宕机时间点"""
+        self.dieTime = dieTime
+        logging.info(f"[TM] dieTime set to: {self.dieTime}")
 
     # ============================================================
     # 内部方法
@@ -252,10 +262,10 @@ class TransactionManager:
         def _enlist(body: EnlistBody = Body(...)):
             return self._response(self.enlist, **body.model_dump())
 
-        @app.post("/dieNow")
-        def _dieNow():
-            return self._response(self.dieNow)
-
+        @app.post("/setDieTime")
+        def _setDieTime(body: DieTime = Body(...)):
+            return self._response(self.setDieTime, **body.model_dump())
+        
         @app.post("/start")
         def _start():
             return self._response(self.start)
@@ -292,6 +302,12 @@ class TransactionManager:
             self.commit(xid)
         for xid in to_abort:
             self.abort(xid)
+    
+    def _maybeDie(self, trigger: str):
+        """检查dieTime是否符合当前操作, 决定是否触发宕机"""
+        if self.dieTime == trigger:
+            logging.info(f"[TM] shutdown")
+            os._exit(1)
 
 
 class TransactionState:
@@ -313,6 +329,8 @@ class EnlistBody(BaseModel):
     xid: int
     table_name: str
 
+class DieTime(BaseModel):
+    dieTime: str
 
 # ============================================================
 # 启动入口

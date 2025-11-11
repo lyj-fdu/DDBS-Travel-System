@@ -12,5 +12,5 @@ if __name__ == "__main__":
         bill = client.queryCustomerBill("Alice")
         print(f"Alice total bill = {bill}")
         client.commit()
-    except Exception as e:
+    except Exception as e: # 会自动调用abort
         print(f"Transaction failed: {e}")

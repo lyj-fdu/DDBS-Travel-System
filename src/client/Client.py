@@ -42,7 +42,7 @@ class Client:
         except:
             return -1
 
-    def commit(self) -> int:
+    def commit(self) -> bool:
         """
         Commit transaction.
 
@@ -52,13 +52,10 @@ class Client:
         Returns:
             bool: true on success, false on failure.
         """
-        try:
-            self._call_wc("/commit", {"xid": self.xid})
-            logging.info(f"[Client] xid={self.xid} committed")
-            self.xid = None
-            return True
-        except:
-            return False
+        self._call_wc("/commit", {"xid": self.xid})
+        logging.info(f"[Client] xid={self.xid} committed")
+        self.xid = None
+        return True
 
     def abort(self):
         """
@@ -146,14 +143,6 @@ class Client:
     # 测试接口
     # ============================================================
 
-    def dieNow(self, who: str):
-        """模拟宕机"""
-        return self._call_wc("/dieNow", {"who": who})
-
-    def reconnect(self):
-        """重连"""
-        return self._call_wc("/reconnect")
-
     def ping(self):
         """健康检查"""
         try:
@@ -168,7 +157,7 @@ class Client:
 
     def _call_wc(self, endpoint: str, payload: dict | None = None):
         """统一封装 POST 调用。出现异常自动 abort。"""
-        if self.xid is None and endpoint not in ("/start", "/dieNow", "/reconnect", "/ping"):
+        if self.xid is None and endpoint not in ("/start", "/reconnect", "/ping"):
             raise Exception("[Client] xid not set. Did you forget to call start()?")
         try:
             res = requests.post(f"{WC_URL}{endpoint}", json=payload, timeout=TIMEOUT_CONNECT_S)
@@ -177,7 +166,7 @@ class Client:
             else:
                 raise Exception(res.text)
         except Exception as e:
-            if endpoint not in ("/start", "/dieNow", "/reconnect", "/ping"):
+            if endpoint not in ("/start", "/reconnect", "/ping"):
                 self.abort()
             raise Exception(f"[Client] call {endpoint} failed: {e}")
 

@@ -1,5 +1,5 @@
-from __future__ import annotations
 import threading
+import re
 import time
 import sys
 import logging
@@ -9,7 +9,6 @@ import os
 
 from client.Client import Client
 from client.System import System
-
 
 TEST_TIMEOUT_S = 180  # 3 minutes
 LAUNCH_SLEEP_S = 5
@@ -38,7 +37,13 @@ class SystemTester:
             shutil.rmtree(db_path)
         db_path.mkdir(parents=True, exist_ok=True)
         logging.info(f"[INIT] Created fresh DB_DIR: {db_path.resolve()}")
-
+        wal_dir = os.getenv("WAL_DIR", "data/wal_logs")
+        wal_path = Path(wal_dir)
+        if wal_path.exists():
+            logging.info(f"[INIT] Removing existing WAL_DIR: {wal_path.resolve()}")
+            shutil.rmtree(wal_path)
+        wal_path.mkdir(parents=True, exist_ok=True)
+        logging.info(f"[INIT] Created fresh WAL_DIR: {wal_path.resolve()}")
         # === 初始化系统与脚本 ===
         self.script_lines = self._read_script(script_path)
         self.current_idx = 0
@@ -69,10 +74,10 @@ class SystemTester:
             # ✅ 检查是否有线程还在运行
             alive_threads = [t for t in threads if t.is_alive()]
             if alive_threads:
-                logging.error("[M] Test timed out.")
+                logging.error("[M] ❌ Test timed out.")
                 self.clean_up_exit(2)
             else:
-                logging.info("[M] ✅ All threads finished successfully.")
+                logging.info("[M] All threads finished successfully.")
                 self.clean_up_exit(0)
 
     # ============================================================
@@ -105,8 +110,19 @@ class SystemTester:
 
                 if action == "launch":
                     who = parts[2]
-                    self.system.start(who)
-                    self.system.waitAlive(who)
+                    if who == "ALL":
+                        self.system.startAll()
+                        self.system.waitAllAlive()
+                    else:
+                        if who.startswith("RM"):
+                            match = re.match(r"RM(\w+)", who)
+                            if match:
+                                rm_service = match.group(1).upper()
+                                who = f"RM_{rm_service}"
+                                if who == "RM_ROOMS":
+                                    who = "RM_HOTELS"
+                        self.system.start(who)
+                        self.system.waitAlive(who)
                     time.sleep(LAUNCH_SLEEP_S)
 
                 elif action == "sleep":
@@ -118,27 +134,61 @@ class SystemTester:
 
                 elif action == "call":
                     method_name = parts[2]
-                    args = self._parse_args(parts[3:], xid)
-                    client = self.clients.setdefault(tid, Client())
 
-                    logging.info(f"[{tid}] Calling {method_name}({args})")
+                    # System 模拟宕机与重连调用
+                    if method_name.startswith("dieTM"):
+                        match = re.match(r"dieTM(\w+)", method_name)
+                        if match:
+                            die_time = match.group(1)
+                            ret_val = self.system.setDieTime("TM", die_time)
+                    elif method_name.startswith("dieRM"):
+                        match = re.match(r"dieRM(\w+)", method_name)
+                        if match:
+                            die_time = match.group(1)
+                            who = parts[3].strip("\"") if len(parts) > 3 else ""
+                            if who.startswith("RM"):
+                                match = re.match(r"RM(\w+)", who)
+                                rm_service = match.group(1).upper()
+                                who = f"RM_{rm_service}"
+                                if who == "RM_ROOMS":
+                                    who = "RM_HOTELS"
+                            ret_val = self.system.setDieTime(who, die_time)
+                            logging.info(f"[{tid}] Calling setDieTime({who}, {die_time})")
+                    elif method_name == "reconnect":
+                        self.system.waitAllAlive()
+                    elif method_name == "dieNow":
+                        who = parts[3].strip("\"") if len(parts) > 3 else ""
+                        if who.startswith("RM"):
+                            match = re.match(r"RM(\w+)", who)
+                            rm_service = match.group(1).upper()
+                            who = f"RM_{rm_service}"
+                            if who == "RM_ROOMS":
+                                who = "RM_HOTELS"
+                        logging.info(f"[{tid}] Calling {method_name}({who})")
+                        self.system.dieNow(who)
+                    # 通用的 Client 调用
+                    else:
+                        args = self._parse_args(parts[3:], xid)
+                        client = self.clients.setdefault(tid, Client())
 
-                    ret_val, ret_exc = None, None
-                    try:
-                        func = getattr(client, method_name)
-                        ret_val = func(*args)
-                        logging.info(f"[{tid}] {method_name} returned: {ret_val}")
-                    except Exception as e:
-                        ret_exc = e
-                        logging.info(f"[{tid}] {method_name} exceptioned: {type(e).__name__}")
+                        logging.info(f"[{tid}] Calling {method_name}({args})")
 
-                    if method_name == "start" and ret_val is not None:
-                        xid = ret_val
-                        logging.info(f"[{tid}] xid set to {xid}")
+                        ret_val, ret_exc = None, None
+                        try:
+                            func = getattr(client, method_name)
+                            ret_val = func(*args)
+                            logging.info(f"[{tid}] {method_name} returned: {ret_val}")
+                        except Exception as e:
+                            ret_exc = e
+                            logging.info(f"[{tid}] {method_name} exceptioned: {type(e)}")
 
-                    if b_call_delay:
-                        b_call_delay = False
-                        time.sleep(BCFINISH_DELAY_S)
+                        if method_name == "start" and ret_val is not None:
+                            xid = ret_val
+                            logging.info(f"[{tid}] xid set to {xid}")
+
+                        if b_call_delay:
+                            b_call_delay = False
+                            time.sleep(BCFINISH_DELAY_S)
 
                     # 取下一行 (return/except)
                     with self.lock:
@@ -155,7 +205,7 @@ class SystemTester:
                         # ---- 返回与异常验证 ----
                         if action == "return":
                             if ret_exc:
-                                logging.error(f"[{tid}] Expected return but got exception {ret_exc}")
+                                logging.error(f"[{tid}] ❌ Expected return but got exception {ret_exc}")
                                 self.clean_up_exit(2)
 
                             # 如果存在预期返回值
@@ -173,24 +223,24 @@ class SystemTester:
 
                                 if ret_val != exp_val:
                                     logging.error(
-                                        f"[{tid}] Return mismatch: expected {exp_val} (from '{exp_val_raw}'), got {ret_val}"
+                                        f"[{tid}] ❌ Return mismatch: expected {exp_val} (from '{exp_val_raw}'), got {ret_val}"
                                     )
                                     self.clean_up_exit(2)
 
                         elif action == "except":
                             # 任意 Exception 都算通过
                             if not ret_exc:
-                                logging.error(f"[{tid}] Expected exception but got normal return {ret_val}")
+                                logging.error(f"[{tid}] ❌ Expected exception but got normal return {ret_val}")
                                 self.clean_up_exit(2)
                             else:
                                 logging.info(f"[{tid}] Exception check passed (got {type(ret_exc).__name__})")
 
                         else:
-                            logging.error(f"[{tid}] Unknown action: {action}")
+                            logging.error(f"[{tid}] ❌ Unknown action: {action}")
                             self.clean_up_exit(2)
 
     # ============================================================
-    # 辅助函数
+    # 其他辅助函数
     # ============================================================
 
     def _wait_for_line(self, tid: str):

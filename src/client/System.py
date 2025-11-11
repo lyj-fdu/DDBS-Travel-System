@@ -9,7 +9,6 @@ from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
 
-
 load_dotenv(override=True)
 LOG_LEVEL            = str(os.getenv("LOG_LEVEL",            "INFO"))
 RUNTIME_LOGS_DIR     = Path(os.getenv("RUNTIME_LOGS_DIR",    "data/runtime_logs")) / datetime.now().strftime("%Y.%m.%d_%H.%M.%S")
@@ -43,12 +42,14 @@ class System:
             "WC": {"port": WC_PORT, "args": ["service.WorkflowController", WC_PORT]},
         }
 
+    # 进入with system as sys:时自动调用
     def __enter__(self):
         self.startAll()
         self.waitAllAlive()
         logging.info("System is running. Press Ctrl+C to terminate.")
         return self
 
+    # 退出with system as sys:时自动调用
     def __exit__(self, *args):
         self.stopAll()
 
@@ -147,6 +148,44 @@ class System:
             return False
         return True
 
+    def setDieTime(self, service: str, dieTime: str) -> bool:
+        """延迟宕机"""
+        if service == "TM":
+            try:
+                response = requests.post(f"http://127.0.0.1:{TM_PORT}/setDieTime", json={"dieTime": dieTime}, timeout=TIMEOUT_CONNECT_S)
+                if response.status_code == 200:
+                    logging.info(f"{service} will die {dieTime}")
+                    return True
+                else:
+                    return False
+            except Exception:
+                return False
+        elif service.startswith("RM_"):
+            try:
+                rm_port = self.services.get(service, {}).get("port")
+                if not rm_port:
+                    return False
+                response = requests.post(f"http://127.0.0.1:{rm_port}/setDieTime", json={"dieTime": dieTime}, timeout=TIMEOUT_CONNECT_S)
+                if response.status_code == 200:
+                    logging.info(f"{service} will die {dieTime}")
+                    return True
+                else:
+                    return False
+            except Exception:
+                return False
+        else:
+            return False
+    
+    def dieNow(self, who: str) -> bool:
+        """立即宕机"""
+        if who == "ALL":
+            for name in list(self.procs.keys()):
+                self.stop(name)
+        if who in self.services:
+            self.stop(who)
+        else:
+            return False
+        return True
 
     # ============================================================
     # 内部方法
@@ -155,14 +194,18 @@ class System:
     def _run_process(self, name: str, args: list[str]):
         """启动单个服务进程"""
         logfile = RUNTIME_LOGS_DIR / f"{name}.log"
-        f = open(logfile, "w", encoding="utf-8")
-        proc = subprocess.Popen(
-            [sys.executable, "-m"] + args,
-            stdout=f,
-            stderr=subprocess.STDOUT,
-            cwd=PYTHONPATH,
-            start_new_session=True,
-        )
+        
+        # 确保子进程日志使用追加模式打开
+        with open(logfile, "a", encoding="utf-8") as f:
+            # 使用 subprocess 启动子进程，将 stdout 和 stderr 重定向到日志文件
+            proc = subprocess.Popen(
+                [sys.executable, "-m"] + args,
+                stdout=f,  # 标准输出重定向到日志文件
+                stderr=subprocess.STDOUT,  # 错误输出也重定向到日志文件
+                cwd=str(Path(os.getenv("PYTHONPATH", "."))),  # 确保设置正确的工作目录
+                start_new_session=True  # 启动新会话
+            )
+
         self.procs[name] = proc
         logging.info(f"[STARTED] {name} (PID={proc.pid}) -> {logfile}")
         return proc

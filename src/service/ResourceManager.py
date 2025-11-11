@@ -44,6 +44,9 @@ class ResourceManager:
         self._snapshots: dict[int, Snapshot] = {} # xid -> Snapshot
         self._log_file = Path(WAL_LOGS_DIR) / f"RM_{self.table_name}.json" # 存储Prepared Snapshots
         self._lock = threading.RLock()  # 保护_log_file和_snapshots(同一xid串行无需加锁)
+        
+        # 模拟宕机
+        self.dieTime = "NoDie"
 
         # FastAPI
         self._app = FastAPI(title=f"RM_{self.table_name}")
@@ -81,7 +84,10 @@ class ResourceManager:
     def read(self, xid: int, key: str) -> dict | None:
         """根据主键查找一行"""
         # 同一xid串行无需加锁
-        self._start(xid)
+        try:
+            self._start(xid)
+        except Exception:
+            return None
         snapshot = self._snapshots[xid]
         row = snapshot.read(key)
         if row is None:
@@ -94,27 +100,30 @@ class ResourceManager:
         self._start(xid)
         self._snapshots[xid].delete(key)
 
-    def dieNow(self):
-        """模拟故障宕机"""
-        logging.info(f"[RM_{self.table_name}] shutdown")
-        os._exit(1)
-    
+    def setDieTime(self, dieTime: str):
+        """设置宕机时间点"""
+        self.dieTime = dieTime
+        logging.info(f"[RM_{self.table_name}] dieTime set to: {self.dieTime}")
+
     # ============================================================
     # 被Transaction Manager调用的方法
     # ============================================================
 
     def prepare(self, xid: int):
         """写日志, 未落盘则会失败"""
+        self._maybeDie("BeforePrepare")
         with self._lock:
             if xid not in self._snapshots:
-                return
+                raise Exception(f"xid={xid} not found")
             log = self._load_log()
             log[xid] = self._snapshots[xid].to_dict()
             self._save_log(log)
             logging.info(f"[RM_{self.table_name}] xid={xid} prepared")
+        self._maybeDie("AfterPrepare")
 
     def commit(self, xid: int):
         """提交事务, 并删除日志"""
+        self._maybeDie("BeforeCommit")
         with self._lock:
             if xid not in self._snapshots:
                 return
@@ -124,6 +133,7 @@ class ResourceManager:
 
     def abort(self, xid: int):
         """回滚事务, 并删除日志"""
+        self._maybeDie("BeforeAbort")
         with self._lock:
             if xid not in self._snapshots:
                 return
@@ -165,6 +175,7 @@ class ResourceManager:
             except Exception as e:
                 raise Exception(f"enlist TM failed: {e}")
             logging.info(f"[RM_{self.table_name}] xid={xid} started")
+        self._maybeDie("AfterEnlist")
 
     def _finish(self, xid: int):
         """(无锁)结束事务"""
@@ -202,10 +213,10 @@ class ResourceManager:
         def _delete(body: XidKey = Body(...)):
             return self._response(self.delete, **body.model_dump())
         
-        @app.post("/dieNow")
-        def _dieNow():
-            return self._response(self.dieNow)
-
+        @app.post("/setDieTime")
+        def _setDieTime(body: DieTime = Body(...)):
+            return self._response(self.setDieTime, **body.model_dump())
+        
         @app.post("/prepare")
         def _prepare(body: XidBody = Body(...)):
             return self._response(self.prepare, **body.model_dump())
@@ -228,6 +239,11 @@ class ResourceManager:
         for xid, snapshot_dict in log.items():
             self._snapshots[xid] = Snapshot.from_dict(snapshot_dict, self._table, self._lock_manager)
 
+    def _maybeDie(self, trigger: str):
+        """检查dieTime是否符合当前操作, 决定是否触发宕机"""
+        if self.dieTime == trigger:
+            logging.info(f"[RM_{self.table_name}] shutdown")
+            os._exit(1)
 
 # ============================================================
 # 请求体模型
@@ -244,6 +260,8 @@ class XidRow(BaseModel):
     xid: int
     row_dict: dict
 
+class DieTime(BaseModel):
+    dieTime: str
 
 # ============================================================
 # 启动入口

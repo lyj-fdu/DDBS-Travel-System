@@ -61,7 +61,8 @@ class WorkflowController:
 
         # 连接所有 RM/TM
         logging.info(f"[WC] connecting to TM and RMs ...")
-        self.reconnect()
+        while not self._reconnect():
+            time.sleep(TIMEOUT_SLEEP_S)
         logging.info(f"[WC] connected to TM and RMs")
 
     # ============================================================
@@ -633,46 +634,6 @@ class WorkflowController:
         return True
 
     # ============================================================
-    # 测试接口
-    # ============================================================
-
-    def reconnect(self):
-        """
-        This method is used for testing and is not part of a transaction.
-
-        The WC should reconnect to all other components.
-        """
-        while not self._reconnect():
-            time.sleep(TIMEOUT_SLEEP_S)
-
-    def dieNow(self, who: str):
-        """
-        This method is used for testing and is not part of a transaction.
-
-        Kill the component immediately.
-        Used to simulate a system failure such as a power outage.
-
-        Args:
-            who (str): which component to kill; must be one of 
-                "TM", "FLIGHTS", "HOTELS", "CARS", "RESERVATIONS", "WC", or "ALL" (kills all 6 in order).
-        """
-        who = who.upper()
-        if who in ("ALL", "TM"):
-            try:
-                requests.post(f"{TM_URL}/dieNow", timeout=TIMEOUT_CONNECT_S)
-            except: # 已经宕机
-                pass
-        for name, rm_url in RM_URLS.items():
-            if who in ("ALL", name):
-                try:
-                    requests.post(f"{rm_url}/dieNow", timeout=TIMEOUT_CONNECT_S)
-                except: # 已经宕机
-                    pass
-        if who in ("ALL", "WC"):
-            logging.info(f"[WC] shutdown")
-            os._exit(1)
-
-    # ============================================================
     # 内部方法
     # ============================================================
 
@@ -807,14 +768,6 @@ class WorkflowController:
         def _reserveItinerary(body: ReserveItineraryBody = Body(...)):
             return self._response(self.reserveItinerary, **body.model_dump())
 
-        @app.post("/reconnect")
-        def _reconnect():
-            return self._response(self.reconnect)
-
-        @app.post("/dieNow")
-        def _dieNow(body: WhoBody = Body(...)):
-            return self._response(self.dieNow, **body.model_dump())
-
         @app.post("/ping")
         def _ping():
             return {}
@@ -837,9 +790,6 @@ class WorkflowController:
 # ===================================================
 class XidBody(BaseModel):
     xid: int
-
-class WhoBody(BaseModel):
-    who: str
 
 class AddFlightBody(BaseModel):
     xid: int
