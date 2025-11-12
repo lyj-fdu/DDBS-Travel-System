@@ -6,8 +6,8 @@ from dotenv import load_dotenv
 
 
 load_dotenv(override=True)
-TIMEOUT_CONNECT_S = float(os.getenv("TIMEOUT_CONNECT_S", "15.0"))
 WC_PORT           = str(os.getenv("WC_PORT",             "8001"))
+TIMEOUT_CONNECT_S = float(os.getenv("TIMEOUT_CONNECT_S", "2.0"))
 WC_URL = f"http://localhost:{WC_PORT}"
 
 
@@ -142,18 +142,6 @@ class Client:
         return self._call_wc("/reserveItinerary", {"xid": self.xid, "custName": custName, "flightNumList": flightNumList, "location": location, "needCar": needCar, "needRoom": needRoom})
 
     # ============================================================
-    # 测试接口
-    # ============================================================
-
-    def ping(self):
-        """健康检查"""
-        try:
-            self._call_wc("/ping")
-            return True
-        except Exception:
-            return False
-
-    # ============================================================
     # 内部方法
     # ============================================================
 
@@ -164,7 +152,6 @@ class Client:
         try:
             res = requests.post(f"{WC_URL}{endpoint}", json=payload, timeout=TIMEOUT_CONNECT_S)
             if res.status_code == 200:
-                logging.info(f"[Client] {WC_URL}{endpoint} -> {res.json()}")
                 return res.json()["data"] if "data" in res.json() else res.json()
             else:
                 raise Exception(res.text)

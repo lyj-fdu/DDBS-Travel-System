@@ -7,8 +7,8 @@ from dotenv import load_dotenv
 
 
 load_dotenv(override=True)
-TIMEOUT_DEADLOCK_S = float(os.getenv("TIMEOUT_DEADLOCK_S", "10.0"))
-TIMEOUT_SLEEP_S = float(os.getenv("TIMEOUT_SLEEP_S", "1.0"))
+TIMEOUT_DEADLOCK_S = float(os.getenv("TIMEOUT_DEADLOCK_S", "1.0"))
+TIMEOUT_SLEEP_S    = float(os.getenv("TIMEOUT_SLEEP_S",    "0.2"))
 
 
 class LockType:

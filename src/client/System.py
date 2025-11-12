@@ -12,19 +12,21 @@ from dotenv import load_dotenv
 load_dotenv(override=True)
 RUNTIME_LOGS_DIR     = Path(os.getenv("RUNTIME_LOGS_DIR",    "data/runtime_logs")) / datetime.now().strftime("%Y.%m.%d_%H.%M.%S")
 PYTHONPATH           = str(os.getenv("PYTHONPATH"))
-TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "15.0"))
-TIMEOUT_SLEEP_S      = float(os.getenv("TIMEOUT_SLEEP_S",     "1.0"))
 WC_PORT              = str(os.getenv("WC_PORT",              "8001"))
 TM_PORT              = str(os.getenv("TM_PORT",              "8002"))
 RM_FLIGHTS_PORT      = str(os.getenv("RM_FLIGHTS_PORT",      "8003"))
 RM_HOTELS_PORT       = str(os.getenv("RM_HOTELS_PORT",       "8004"))
 RM_CARS_PORT         = str(os.getenv("RM_CARS_PORT",         "8005"))
 RM_RESERVATIONS_PORT = str(os.getenv("RM_RESERVATIONS_PORT", "8006"))
-RUNTIME_LOGS_DIR.mkdir(parents=True, exist_ok=True)
+TIMEOUT_SLEEP_S      = float(os.getenv("TIMEOUT_SLEEP_S",    "0.2"))
+TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "2.0"))
 
 
 class System:
-    """统一管理 TM / RM / WC 的分布式系统控制器"""
+    """
+    分布式系统控制器(System)
+    * 管理WC/TM/RMs的启动/终止等操作
+    """
 
     def __init__(self):
         self.procs: dict[str, subprocess.Popen] = {}
@@ -41,7 +43,7 @@ class System:
     def __enter__(self):
         self.startAll()
         self.waitAllAlive()
-        logging.info("System is running. Press Ctrl+C to terminate.")
+        logging.info("[System] DDBS is running. Press Ctrl+C to terminate.")
         return self
 
     # 退出with system as sys:时自动调用
@@ -57,58 +59,38 @@ class System:
         if name not in self.services:
             raise Exception(f"Unknown service: {name}")
         if name in self.procs and self.procs[name].poll() is None:
-            logging.info(f"[SKIP] {name} is already running")
+            logging.info(f"[System] Skip... {name} is already running")
             return
         info = self.services[name]
         self._run_process(name, info["args"])
 
     def startAll(self):
         """启动所有组件"""
-        logging.info("Starting all services ...")
+        logging.info("[System] Starting all services ...")
         for name in self.services.keys():
             self.start(name)
-        logging.info("All services started")
+        logging.info("[System] All services started")
 
     def stop(self, name: str):
         """停止指定组件"""
         if name not in self.procs:
-            logging.info(f"[SKIP] {name} is not running")
+            logging.info(f"[System] Skip... {name} is not running")
             return
         proc = self.procs[name]
         if proc.poll() is None:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                logging.info(f"[STOPPED] {name} (PID={proc.pid})")
+                logging.info(f"[System] Stopped {name} (PID={proc.pid})")
             except Exception as e:
-                logging.warning(f"[WARN] Failed to stop {name}: {e}")
+                logging.error(f"[System] Failed to stop {name}: {e}")
         self.procs.pop(name, None)
 
     def stopAll(self):
         """停止所有组件"""
-        logging.info("Stopping all services ...")
+        logging.info("[System] Stopping all services ...")
         for name in list(self.procs.keys()):
             self.stop(name)
-        logging.info("All services stopped")
-
-    def isAlive(self, name: str) -> bool:
-        """检查单个组件是否在线"""
-        if name not in self.services:
-            raise Exception(f"Unknown service: {name}")
-        port = self.services[name]["port"]
-        alive = self._ping(port)
-        status = "ALIVE" if alive else "DEAD"
-        logging.info(f"[HEALTH] {name}: {status}")
-        return alive
-
-    def allAlive(self) -> dict[str, bool]:
-        """检查所有组件健康状态"""
-        results = {}
-        for name, info in self.services.items():
-            alive = self._ping(info["port"])
-            results[name] = alive
-            status = "ALIVE" if alive else "DEAD"
-            logging.info(f"[HEALTH] {name}: {status}")
-        return results
+        logging.info("[System] All services stopped")
 
     def waitAlive(self, name: str, timeout: int = TIMEOUT_CONNECT_S) -> bool:
         """等待某个组件上线（直到健康检查通过或超时）"""
@@ -118,10 +100,10 @@ class System:
         start_time = time.time()
         while time.time() - start_time < timeout:
             if self._ping(port):
-                logging.info(f"[READY] {name} is alive at http://127.0.0.1:{port}")
+                logging.info(f"[System] {name} is alive at http://127.0.0.1:{port}")
                 return True
             time.sleep(TIMEOUT_SLEEP_S)
-        logging.warning(f"[TIMEOUT] {name} did not become alive within {timeout}s")
+        logging.error(f"[System] {name} did not become alive within {timeout}s")
         return False
 
     def waitAllAlive(self, timeout: int = TIMEOUT_CONNECT_S) -> bool:
@@ -132,14 +114,14 @@ class System:
             for name in list(remaining):
                 port = self.services[name]["port"]
                 if self._ping(port):
-                    logging.info(f"[READY] {name} is alive at http://127.0.0.1:{port}")
+                    logging.info(f"[System] {name} is alive at http://127.0.0.1:{port}")
                     remaining.remove(name)
             if not remaining:
-                logging.info("All services are alive")
+                logging.info("[System] All services are alive")
                 return True
             time.sleep(TIMEOUT_SLEEP_S)
         if remaining:
-            logging.warning(f"[TIMEOUT] These services did not become alive: {', '.join(remaining)}")
+            logging.error(f"[System] These services did not become alive: {', '.join(remaining)}")
             return False
         return True
 
@@ -149,7 +131,7 @@ class System:
             try:
                 response = requests.post(f"http://127.0.0.1:{TM_PORT}/setDieTime", json={"dieTime": dieTime}, timeout=TIMEOUT_CONNECT_S)
                 if response.status_code == 200:
-                    logging.info(f"{service} will die {dieTime}")
+                    logging.info(f"[System] {service} will die {dieTime}")
                     return True
                 else:
                     return False
@@ -162,7 +144,7 @@ class System:
                     return False
                 response = requests.post(f"http://127.0.0.1:{rm_port}/setDieTime", json={"dieTime": dieTime}, timeout=TIMEOUT_CONNECT_S)
                 if response.status_code == 200:
-                    logging.info(f"{service} will die {dieTime}")
+                    logging.info(f"[System] {service} will die {dieTime}")
                     return True
                 else:
                     return False
@@ -189,7 +171,8 @@ class System:
 
     def _run_process(self, name: str, args: list[str]):
         """启动单个服务进程"""
-        logfile = RUNTIME_LOGS_DIR / f"{name}.log"
+        logfile = Path(RUNTIME_LOGS_DIR) / f"{name}.log"
+        logfile.parent.mkdir(parents=True, exist_ok=True)
         
         f = open(logfile, "a", encoding="utf-8")
         proc = subprocess.Popen(
@@ -201,7 +184,7 @@ class System:
         )
 
         self.procs[name] = proc
-        logging.info(f"[STARTED] {name} (PID={proc.pid}) -> {logfile}")
+        logging.info(f"[System] Started {name} (PID={proc.pid}) -> {logfile}")
         return proc
 
     def _ping(self, port: str) -> bool:

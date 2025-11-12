@@ -13,16 +13,13 @@ from client.System import System
 
 
 load_dotenv(override=True)
-LOG_LEVEL         = str(os.getenv("LOG_LEVEL",           "INFO"))
-DB_DIR            = str(os.getenv("DB_DIR",              "data/database"))
-WAL_LOGS_DIR      = str(os.getenv("WAL_LOGS_DIR",        "data/wal_logs"))
-RUNTIME_LOGS_DIR  = str(os.getenv("RUNTIME_LOGS_DIR",    "data/runtime_logs"))
-TIMEOUT_CONNECT_S = float(os.getenv("TIMEOUT_CONNECT_S", "2.0"))
-TEST_TIMEOUT_S    = 60 # 1min
-LAUNCH_SLEEP_S    = 5
-BCNEXTOP_DELAY_S  = 1.0
-BCFINISH_DELAY_S  = 0.5
-DELAY_MARKER      = "_DLMKR_"
+LOG_LEVEL           = str(os.getenv("LOG_LEVEL",             "INFO"))
+DB_DIR              = str(os.getenv("DB_DIR",                "data/database"))
+WAL_LOGS_DIR        = str(os.getenv("WAL_LOGS_DIR",          "data/wal_logs"))
+RUNTIME_LOGS_DIR    = str(os.getenv("RUNTIME_LOGS_DIR",      "data/runtime_logs"))
+TIMEOUT_CONNECT_S   = float(os.getenv("TIMEOUT_CONNECT_S",   "2.0"))
+TIMEOUT_RECONNECT_S = float(os.getenv("TIMEOUT_RECONNECT_S", "5.0"))
+TIMEOUT_TEST_S      = float(os.getenv("TIMEOUT_TEST_S",      "60.0"))
 (Path(RUNTIME_LOGS_DIR) / "SystemTester.log").unlink(missing_ok=True)
 logging.basicConfig(
     level=getattr(logging, "INFO"),
@@ -52,7 +49,7 @@ class SystemTester:
         """执行脚本测试, 成功返回true"""
         # 初始化
         script_file = Path(script_file)
-        logging.info(f"[M] Testing {script_file.name}")
+        logging.info(f"🚀 {script_file.name}")
         self._script_lines = self._read_script(script_file)
         self._current_idx = 0
         self._stop_event = threading.Event()
@@ -103,7 +100,7 @@ class SystemTester:
 
                 # 检查是否超时
                 elapsed = time.time() - start_time
-                if elapsed > TEST_TIMEOUT_S:
+                if elapsed > TIMEOUT_TEST_S:
                     logging.error("[M] ❌ Test timed out. Sending stop signal...")
                     self._stop_event.set()
                     for t in threads:
@@ -151,12 +148,7 @@ class SystemTester:
 
                     # 标记阻塞操作
                     if line.startswith(f"{tid} call ") and (self._peek_next() and not self._peek_next().startswith(tid)):
-                        self._script_lines[self._current_idx] += DELAY_MARKER
                         b_call_delay = True
-
-                    if line.endswith(DELAY_MARKER):
-                        line = line[:-len(DELAY_MARKER)]
-                        time.sleep(BCNEXTOP_DELAY_S)
 
                     logging.info(f"[{tid}] \tLINE--{line}")
                     parts = line.split()
@@ -181,7 +173,7 @@ class SystemTester:
                             self.system.start(who)
                             logging.info(f"[{tid}] system.waitAlive([{who}])")
                             self.system.waitAlive(who)
-                        time.sleep(LAUNCH_SLEEP_S)
+                        time.sleep(TIMEOUT_RECONNECT_S)
 
                     elif action == "sleep":
                         sleep_time = int(parts[2]) / 1000
@@ -250,7 +242,7 @@ class SystemTester:
 
                             if b_call_delay:
                                 b_call_delay = False
-                                time.sleep(BCFINISH_DELAY_S)
+                                time.sleep(TIMEOUT_CONNECT_S)
 
                         # 取下一行 (return/except)
                         with self._cond:
@@ -258,8 +250,6 @@ class SystemTester:
                             if next_line is None:
                                 logging.error(f"❌[{tid}] Error script")
                                 return False
-                            if next_line.endswith(DELAY_MARKER):
-                                next_line = next_line[:-len(DELAY_MARKER)]
                             logging.info(f"[{tid}] \tLINE--{next_line}")
 
                             parts = next_line.split()

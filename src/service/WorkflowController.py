@@ -14,19 +14,15 @@ from storage.Database import Flight, Hotel, Car, Reservation
 
 
 load_dotenv(override=True)
-LOG_LEVEL            = str(os.getenv("LOG_LEVEL",            "INFO"))
 WAL_LOGS_DIR         = str(os.getenv("WAL_LOGS_DIR",         "data/wal_logs"))
-TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "15.0"))
-TIMEOUT_SLEEP_S      = float(os.getenv("TIMEOUT_SLEEP_S",    "1.0"))
 TM_PORT              = str(os.getenv("TM_PORT",              "8002"))
 RM_FLIGHTS_PORT      = str(os.getenv("RM_FLIGHTS_PORT",      "8003"))
 RM_HOTELS_PORT       = str(os.getenv("RM_HOTELS_PORT",       "8004"))
 RM_CARS_PORT         = str(os.getenv("RM_CARS_PORT",         "8005"))
 RM_RESERVATIONS_PORT = str(os.getenv("RM_RESERVATIONS_PORT", "8006"))
-logging.basicConfig(
-    level=getattr(logging, LOG_LEVEL),
-    format="%(levelname)s:     [%(asctime)s] %(message)s",
-)
+TIMEOUT_SLEEP_S      = float(os.getenv("TIMEOUT_SLEEP_S",    "0.2"))
+TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "2.0"))
+LOG_LEVEL            = str(os.getenv("LOG_LEVEL",            "INFO"))
 TM_URL =            f"http://localhost:{TM_PORT}"
 RM_URLS = {
     "FLIGHTS":      f"http://localhost:{RM_FLIGHTS_PORT}",
@@ -34,6 +30,10 @@ RM_URLS = {
     "CARS":         f"http://localhost:{RM_CARS_PORT}",
     "RESERVATIONS": f"http://localhost:{RM_RESERVATIONS_PORT}",
 }
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL),
+    format="%(levelname)s:     [%(asctime)s] %(message)s",
+)
 
 
 class WorkflowController:

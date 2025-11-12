@@ -1,5 +1,4 @@
 source .env
 
-# python src/SystemTester.py tests/AddChange
-python src/SystemTester.py tests/AddCommitDeleteCommit
-# python src/SystemTester.py tests/Sitifail
+conda activate ddbs2025
+python src/SystemTester.py tests

@@ -13,23 +13,23 @@ from dotenv import load_dotenv
 
 
 load_dotenv(override=True)
-LOG_LEVEL            = str(os.getenv("LOG_LEVEL",            "INFO"))
 WAL_LOGS_DIR         = str(os.getenv("WAL_LOGS_DIR",         "data/wal_logs"))
-TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "2.0"))
 RM_FLIGHTS_PORT      = str(os.getenv("RM_FLIGHTS_PORT",      "8003"))
 RM_HOTELS_PORT       = str(os.getenv("RM_HOTELS_PORT",       "8004"))
 RM_CARS_PORT         = str(os.getenv("RM_CARS_PORT",         "8005"))
 RM_RESERVATIONS_PORT = str(os.getenv("RM_RESERVATIONS_PORT", "8006"))
-logging.basicConfig(
-    level=getattr(logging, LOG_LEVEL),
-    format="%(levelname)s:     [%(asctime)s] %(message)s",
-)
+TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "2.0"))
+LOG_LEVEL            = str(os.getenv("LOG_LEVEL",            "INFO"))
 RM_URLS = {
     "FLIGHTS":      f"http://localhost:{RM_FLIGHTS_PORT}",
     "HOTELS":       f"http://localhost:{RM_HOTELS_PORT}",
     "CARS":         f"http://localhost:{RM_CARS_PORT}",
     "RESERVATIONS": f"http://localhost:{RM_RESERVATIONS_PORT}"
 }
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL),
+    format="%(levelname)s:     [%(asctime)s] %(message)s",
+)
 
 
 class TransactionManager:
@@ -40,8 +40,9 @@ class TransactionManager:
       * 提供给流程控制器(Workflow Controller, WC)start/commit/abort接口
       * 提供系统调试setDieTime接口, 用于模拟宕机异常
     * ACID
-      * 通过2PC协议实现一致性(C)
-      * 通过WAL确保持久性(D)
+      * 一致性(C): 通过集中式两阶段提交协议(2PC)实现。第一阶段发送`prepare`请求收集投票, 第二阶段执行全局`commit`或`abort`
+      * 持久性(D): 通过WAL日志机制实现, 所有事务状态变更立即记录至磁盘
+      * 原子性(A)与隔离性(I)由各RM局部维护
     * 异常(告诉调用方调用失败)
       * 宕机异常(setDieTime触发)
       * 其他检查相关的raise

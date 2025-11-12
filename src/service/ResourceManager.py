@@ -16,15 +16,15 @@ from storage.Snapshot import Snapshot
 
 
 load_dotenv(override=True)
-LOG_LEVEL         = str(os.getenv("LOG_LEVEL",           "INFO"))
 WAL_LOGS_DIR      = str(os.getenv("WAL_LOGS_DIR",        "data/wal_logs"))
-TIMEOUT_CONNECT_S = float(os.getenv("TIMEOUT_CONNECT_S", "15.0"))
 TM_PORT           = str(os.getenv("TM_PORT",             "8001"))
+TIMEOUT_CONNECT_S = float(os.getenv("TIMEOUT_CONNECT_S", "2.0"))
+LOG_LEVEL         = str(os.getenv("LOG_LEVEL",           "INFO"))
+TM_URL = f"http://localhost:{TM_PORT}"
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL),
     format="%(levelname)s:     [%(asctime)s] %(message)s",
 )
-TM_URL = f"http://localhost:{TM_PORT}"
 
 
 class ResourceManager:
@@ -35,8 +35,9 @@ class ResourceManager:
       * 提供给事务管理器(Transaction Manager, TM)prepare/commit/abort接口(2PC)
       * 提供系统调试setDieTime接口, 用于模拟宕机异常
     * ACID
-      * 通过Snapshot确保原子性(A)和隔离性(I)
-      * 通过WAL确保持久性(D)
+      * 原子性(A)与隔离性(I): 通过快照(Snapshot)机制实现, 每个事务维护独立的写时复制缓冲区
+      * 持久性(D): 通过预写日志(WAL)确保事务在准备阶段记录日志, 可在系统重启后恢复
+      * 一致性(C): 由事务管理器(TM)集中协调
     * 异常(告诉调用方调用失败)
       * 死锁异常(Snapshot触发)
       * 宕机异常(setDieTime触发)
