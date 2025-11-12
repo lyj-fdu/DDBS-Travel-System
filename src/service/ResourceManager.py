@@ -29,11 +29,18 @@ TM_URL = f"http://localhost:{TM_PORT}"
 
 class ResourceManager:
     """
-    资源管理器(Resource Manager, RM)
-    * 每个RM管理一个Table上的所有操作(CURD/提交/回滚), 通过Snapshot确保原子性(A)和隔离性(I)
-    * 提供给流程控制器(Workflow Controller, WC)CURD接口, 但不检查CURD的业务合法性(由WC完成)
-    * 提供给事务管理器(Transaction Manager, TM)prepare/commit/abort接口(2PC), 通过WAL确保持久性(D)
-    * 可能存在死锁异常和宕机异常
+    资源管理器(Resource Manager, RM): 每个RM管理一个Table上的所有操作
+    * 接口
+      * 提供给流程控制器(Workflow Controller, WC)CURD接口(不检查业务合法性, 由WC完成)
+      * 提供给事务管理器(Transaction Manager, TM)prepare/commit/abort接口(2PC)
+      * 提供系统调试setDieTime接口, 用于模拟宕机异常
+    * ACID
+      * 通过Snapshot确保原子性(A)和隔离性(I)
+      * 通过WAL确保持久性(D)
+    * 异常(告诉调用方调用失败)
+      * 死锁异常(Snapshot触发)
+      * 宕机异常(setDieTime触发)
+      * 其他检查相关的raise
     """
     def __init__(self, table_name: str):
         self.table_name = table_name.upper()
@@ -66,7 +73,7 @@ class ResourceManager:
         uvicorn.run(self._app, host="127.0.0.1", port=port)
 
     # ============================================================
-    # 被Workflow Controller调用的方法
+    # WC接口
     # ============================================================
 
     def create(self, xid: int, row_dict: dict):
@@ -74,52 +81,51 @@ class ResourceManager:
         # 同一xid串行无需加锁
         self._start(xid)
         self._snapshots[xid].create(row_dict)
+        logging.info(f"[RM_{self.table_name}] xid={xid} create: {row_dict}")
 
     def update(self, xid: int, row_dict: dict):
         """更新已有的行"""
         # 同一xid串行无需加锁
         self._start(xid)
         self._snapshots[xid].update(row_dict)
+        logging.info(f"[RM_{self.table_name}] xid={xid} update: {row_dict}")
 
     def read(self, xid: int, key: str) -> dict | None:
         """根据主键查找一行"""
         # 同一xid串行无需加锁
         self._start(xid)
-        snapshot = self._snapshots[xid]
-        row = snapshot.read(key)
-        if row is None:
-            return None
-        return row.to_dict()
+        row = self._snapshots[xid].read(key)
+        result = None if row is None else row.to_dict()
+        logging.info(f"[RM_{self.table_name}] xid={xid} read: {result}")
+        return result
 
     def delete(self, xid: int, key: str):
         """删除指定主键的行"""
         # 同一xid串行无需加锁
         self._start(xid)
         self._snapshots[xid].delete(key)
-
-    def setDieTime(self, dieTime: str):
-        """设置宕机时间点"""
-        self.dieTime = dieTime
-        logging.info(f"[RM_{self.table_name}] dieTime set to: {self.dieTime}")
+        logging.info(f"[RM_{self.table_name}] xid={xid} delete: {key}")
 
     # ============================================================
-    # 被Transaction Manager调用的方法
+    # TM接口
     # ============================================================
 
     def prepare(self, xid: int):
-        """写日志, 未落盘则会失败"""
+        """写日志"""
+        self._maybeDie("BeforePrepare")
         with self._lock:
-            self._maybeDie("BeforePrepare")
+            # RM宕机重启后丢失数据, TM尝试PREPARE, 则RM进行vote-abort
             if xid not in self._snapshots:
-                raise Exception(f"xid={xid} not found")
+                raise Exception(f"xid={xid} not found, vote-abort")
             self._save_log()
             logging.info(f"[RM_{self.table_name}] xid={xid} prepared")
-            self._maybeDie("AfterPrepare")
+        self._maybeDie("AfterPrepare")
 
     def commit(self, xid: int):
         """提交事务, 并删除日志"""
+        self._maybeDie("BeforeCommit")
         with self._lock:
-            self._maybeDie("BeforeCommit")
+            # TM之前已发起过COMMIT, RM已成功并清理, TM重启后又发起COMMIT, RM直接返回成功
             if xid not in self._snapshots:
                 return
             self._snapshots[xid].commit()
@@ -128,18 +134,75 @@ class ResourceManager:
 
     def abort(self, xid: int):
         """回滚事务, 并删除日志"""
+        self._maybeDie("BeforeAbort")
         with self._lock:
-            self._maybeDie("BeforeAbort")
+            # TM之前已发起过ABORT, RM已成功并清理, TM重启后又发起ABORT, RM直接返回成功
             if xid not in self._snapshots:
                 return
             self._snapshots[xid].abort()
             self._finish(xid)
             logging.info(f"[RM_{self.table_name}] xid={xid} aborted")
+    
+    # ============================================================
+    # 调试接口
+    # ============================================================
+
+    def setDieTime(self, dieTime: str):
+        """设置宕机时间点"""
+        self.dieTime = dieTime
+        logging.info(f"[RM_{self.table_name}] dieTime set to: {self.dieTime}")
 
     # ============================================================
     # 内部方法
     # ============================================================
 
+    def _response(self, func, **kwargs):
+        """捕获异常并返回结果"""
+        try:
+            return {"data": func(**kwargs)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"[RM_{self.table_name}] Error: {e}") # 会返回{"detail": ...}
+    
+    def _define_routes(self):
+        """定义路由"""
+        app = self._app
+
+        @app.post("/create")
+        def _create(body: XidRow = Body(...)):
+            return self._response(self.create, **body.model_dump())
+        
+        @app.post("/update")
+        def _update(body: XidRow = Body(...)):
+            return self._response(self.update, **body.model_dump())
+        
+        @app.post("/read")
+        def _read(body: XidKey = Body(...)):
+            return self._response(self.read, **body.model_dump())
+
+        @app.post("/delete")
+        def _delete(body: XidKey = Body(...)):
+            return self._response(self.delete, **body.model_dump())
+
+        @app.post("/prepare")
+        def _prepare(body: XidBody = Body(...)):
+            return self._response(self.prepare, **body.model_dump())
+
+        @app.post("/commit")
+        def _commit(body: XidBody = Body(...)):
+            return self._response(self.commit, **body.model_dump())
+
+        @app.post("/abort")
+        def _abort(body: XidBody = Body(...)):
+            return self._response(self.abort, **body.model_dump())
+        
+        @app.post("/setDieTime")
+        def _setDieTime(body: DieTime = Body(...)):
+            return self._response(self.setDieTime, **body.model_dump())
+        
+        @app.post("/ping")
+        def _ping():
+            return {}
+    
     def _save_log(self):
         """(无锁)写日志"""
         self._log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -168,6 +231,7 @@ class ResourceManager:
                     raise Exception(f"enlist TM failed: {res.text}")
             except Exception as e:
                 raise Exception(f"enlist TM failed: {e}")
+            logging.info(f"[RM_{self.table_name}] xid={xid} enlisted")
             self._maybeDie("AfterEnlist")
 
     def _finish(self, xid: int):
@@ -175,53 +239,6 @@ class ResourceManager:
         if xid in self._snapshots:
             self._snapshots.pop(xid)
             self._save_log()
-
-    def _response(self, func, **kwargs):
-        """捕获异常并返回结果"""
-        try:
-            return {"data": func(**kwargs)}
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"[RM_{self.table_name}] Error: {e}") # 会返回{"detail": ...}
-    
-    def _define_routes(self):
-        """定义路由"""
-        app = self._app
-
-        @app.post("/create")
-        def _create(body: XidRow = Body(...)):
-            return self._response(self.create, **body.model_dump())
-        
-        @app.post("/update")
-        def _update(body: XidRow = Body(...)):
-            return self._response(self.update, **body.model_dump())
-        
-        @app.post("/read")
-        def _read(body: XidKey = Body(...)):
-            return self._response(self.read, **body.model_dump())
-
-        @app.post("/delete")
-        def _delete(body: XidKey = Body(...)):
-            return self._response(self.delete, **body.model_dump())
-        
-        @app.post("/setDieTime")
-        def _setDieTime(body: DieTime = Body(...)):
-            return self._response(self.setDieTime, **body.model_dump())
-        
-        @app.post("/prepare")
-        def _prepare(body: XidBody = Body(...)):
-            return self._response(self.prepare, **body.model_dump())
-
-        @app.post("/commit")
-        def _commit(body: XidBody = Body(...)):
-            return self._response(self.commit, **body.model_dump())
-
-        @app.post("/abort")
-        def _abort(body: XidBody = Body(...)):
-            return self._response(self.abort, **body.model_dump())
-
-        @app.post("/ping")
-        def _ping():
-            return {}
 
     def _recover(self):
         """从日志恢复未完成事务(单进程启动无需加锁)"""
@@ -233,7 +250,7 @@ class ResourceManager:
                 res = requests.post(f"{TM_URL}/enlist", json={"xid": xid, "table_name": self.table_name}, timeout=TIMEOUT_CONNECT_S)
                 if res.status_code == 200:
                     action = res.json().get("data")
-                    logging.info(f"[RM_{self.table_name}] xid={xid} {action}")
+                    logging.info(f"[RM_{self.table_name}] xid={xid} recover {action}")
                     if action == "COMMIT":
                         to_commit.append(xid)
                     elif action == "ABORT":

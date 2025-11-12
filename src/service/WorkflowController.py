@@ -1,7 +1,6 @@
 from __future__ import annotations
 import os
 import json
-import time
 import requests
 import uvicorn
 import threading
@@ -10,7 +9,6 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Body
 from pydantic import BaseModel
 from dotenv import load_dotenv
-
 
 from storage.Database import Flight, Hotel, Car, Reservation
 
@@ -40,9 +38,13 @@ RM_URLS = {
 
 class WorkflowController:
     """
-    流程控制器(Workflow Controller, WC)
-    * 维护活动事务集合, 提供事务接口以及管理员/查询/预定的操作接口, 连接各资源管理器(Resource Manager, RM)和事务管理器(Transaction Manager, TM)
-    * 可能存在宕机异常
+    流程控制器(Workflow Controller, WC): 封装各资源管理器(Resource Manager, RM)和事务管理器(Transaction Manager, TM)并完成业务要求
+    * 接口
+      * 提供给用户事务start/commit/abort接口, 以及CURD接口(会进行业务逻辑的检查)
+      * 提供系统调试setDieTime接口, 用于模拟宕机异常
+    * 异常(告诉调用方调用失败)
+      * 宕机异常(setDieTime触发)
+      * 其他检查相关的raise
     """
     def __init__(self):
         # 事务管理
@@ -58,12 +60,6 @@ class WorkflowController:
         logging.info(f"[WC] recovering ...")
         self._recover()
         logging.info(f"[WC] recovered")
-
-        # 连接所有 RM/TM
-        logging.info(f"[WC] connecting to TM and RMs ...")
-        while not self._reconnect():
-            time.sleep(TIMEOUT_SLEEP_S)
-        logging.info(f"[WC] connected to TM and RMs")
 
     # ============================================================
     # 启动
@@ -635,40 +631,6 @@ class WorkflowController:
     # 内部方法
     # ============================================================
 
-    def _save_log(self):
-        """(无锁)写日志"""
-        self._log_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._log_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self._xids, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self._log_file)
-
-    def _load_log(self):
-        """(无锁)读日志"""
-        if not self._log_file.exists():
-            self._xids = []
-            self._save_log()
-        self._xids = json.loads(self._log_file.read_text(encoding="utf-8"))
-
-    def _call_tm(self, path: str, **kwargs):
-        """调用TM接口"""
-        url = f"{TM_URL}{path}"
-        res = requests.post(url, **kwargs, timeout=TIMEOUT_CONNECT_S)
-        if res.status_code == 200:
-            logging.info(f"[WC] {url} -> {res.json()}")
-            return res.json()["data"] if "data" in res.json() else res.json()
-        else:
-            raise Exception(f"TM call failed: {res.text}")
-
-    def _call_rm(self, table: str, path: str, **kwargs):
-        """调用RM接口"""
-        url = f"{RM_URLS[table]}{path}"
-        res = requests.post(url, **kwargs, timeout=TIMEOUT_CONNECT_S)
-        if res.status_code == 200:
-            logging.info(f"[WC] {url} -> {res.json()}")
-            return res.json()["data"] if "data" in res.json() else res.json()
-        else:
-            raise Exception(f"RM_{table} call failed: {res.text}")
-
     def _response(self, func, **kwargs):
         """捕获异常并返回结果"""
         try:
@@ -772,18 +734,44 @@ class WorkflowController:
         def _ping():
             return {}
 
+    def _save_log(self):
+        """(无锁)写日志"""
+        self._log_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._log_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self._xids, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self._log_file)
+
+    def _load_log(self):
+        """(无锁)读日志"""
+        if not self._log_file.exists():
+            self._xids = []
+            self._save_log()
+        self._xids = json.loads(self._log_file.read_text(encoding="utf-8"))
+
+    def _call_tm(self, path: str, **kwargs):
+        """调用TM接口"""
+        url = f"{TM_URL}{path}"
+        res = requests.post(url, **kwargs, timeout=TIMEOUT_CONNECT_S)
+        if res.status_code == 200:
+            logging.info(f"[WC] {url} -> {res.json()}")
+            return res.json()["data"] if "data" in res.json() else res.json()
+        else:
+            raise Exception(f"TM call failed: {res.text}")
+
+    def _call_rm(self, table: str, path: str, **kwargs):
+        """调用RM接口"""
+        url = f"{RM_URLS[table]}{path}"
+        res = requests.post(url, **kwargs, timeout=TIMEOUT_CONNECT_S)
+        if res.status_code == 200:
+            logging.info(f"[RM_{table}] {url} -> {res.json()}")
+            return res.json()["data"] if "data" in res.json() else res.json()
+        else:
+            raise Exception(f"RM_{table} call failed: {res.text}")
+
     def _recover(self):
         """从日志恢复活跃事务(单进程启动无需加锁)"""
         self._load_log()
 
-    def _reconnect(self) -> bool:
-        """尝试重连"""
-        try:
-            tm_ok = requests.post(f"{TM_URL}/ping", timeout=TIMEOUT_SLEEP_S).status_code == 200
-            rm_ok = all(requests.post(f"{url}/ping", timeout=TIMEOUT_SLEEP_S).status_code == 200 for url in RM_URLS.values())
-            return tm_ok and rm_ok
-        except Exception:
-            return False
 
 # ===================================================
 # 请求体模型

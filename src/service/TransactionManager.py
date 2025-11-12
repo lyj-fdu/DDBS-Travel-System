@@ -5,7 +5,6 @@ import threading
 import requests
 import uvicorn
 import logging
-import time
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Body
 from pydantic import BaseModel
@@ -35,11 +34,17 @@ RM_URLS = {
 
 class TransactionManager:
     """
-    事务管理器(Transaction Manager, TM)
-    * 集中式两阶段提交(2PC)协调器, 全程WAL, 确保一致性(C)和持久性(D)
-    * 提供给资源管理器(Resource Manager, RM)enlist接口, 注册RM的事务到TM
-    * 提供给流程控制器(Workflow Controller, WC)start/commit/abort接口, 实现最高等级的一致性(Degree3 Serializable)
-    * 可能存在宕机异常
+    事务管理器(Transaction Manager, TM): 集中式两阶段提交(2PC)协调器
+    * 接口
+      * 提供给资源管理器(Resource Manager, RM)enlist接口, 注册RM的事务到TM
+      * 提供给流程控制器(Workflow Controller, WC)start/commit/abort接口
+      * 提供系统调试setDieTime接口, 用于模拟宕机异常
+    * ACID
+      * 通过2PC协议实现一致性(C)
+      * 通过WAL确保持久性(D)
+    * 异常(告诉调用方调用失败)
+      * 宕机异常(setDieTime触发)
+      * 其他检查相关的raise
     """
     def __init__(self):
         # 事务管理
@@ -69,17 +74,19 @@ class TransactionManager:
         uvicorn.run(self._app, host="127.0.0.1", port=port)
 
     # ============================================================
-    # 被Resource Manager调用的方法
+    # RM接口
     # ============================================================
 
     def enlist(self, xid: int, table_name: str) -> str:
         """注册RM的事务到TM"""
         with self._lock:
+            # 通过raise告诉RM失败enlist
             if xid not in self._transactions:
                 raise Exception(f"xid={xid} not found")
             if table_name not in self._transactions[xid]["tables"]:
                 self._transactions[xid]["tables"].append(table_name)
                 self._save_log()
+                logging.info(f"[TM] xid={xid} RM_{table_name} enlist")
                 return "ENLIST"
             else:
                 if self._transactions[xid]["state"] == TransactionState.COMMITTED:
@@ -90,7 +97,7 @@ class TransactionManager:
                     return "ABORT"
 
     # ============================================================
-    # 被Workflow Controller调用的方法
+    # WC接口
     # ============================================================
     
     def start(self) -> int:
@@ -105,10 +112,10 @@ class TransactionManager:
     def commit(self, xid: int):
         """两阶段提交"""
         with self._lock:
+            # 通过raise告诉RM失败commit
             if xid not in self._transactions:
                 raise Exception(f"xid={xid} not found")
-    
-            # xid已发起提交, _transactions[xid]不会再被修改
+
             tables = self._transactions[xid]["tables"]
 
             # prepare
@@ -152,10 +159,10 @@ class TransactionManager:
     def abort(self, xid: int):
         """回滚"""
         with self._lock:
+            # 成功abort, 不用raise
             if xid not in self._transactions:
                 return
 
-            # xid已发起回滚, _transactions[xid]不会再被修改
             tables = self._transactions[xid]["tables"]
 
             # abort
@@ -178,6 +185,10 @@ class TransactionManager:
                 logging.info(f"[TM] xid={xid} aborted")
             else:
                 self._update(xid, tables=remain)
+    
+    # ============================================================
+    # 调试接口
+    # ============================================================
 
     def setDieTime(self, dieTime: str):
         """设置宕机时间点"""
@@ -187,6 +198,41 @@ class TransactionManager:
     # ============================================================
     # 内部方法
     # ============================================================
+
+    def _response(self, func, **kwargs):
+        """捕获异常并返回结果"""
+        try:
+            return {"data": func(**kwargs)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"[TM] Error: {e}") # 会返回{"detail": ...}
+
+    def _define_routes(self):
+        """定义路由"""
+        app = self._app
+
+        @app.post("/enlist")
+        def _enlist(body: EnlistBody = Body(...)):
+            return self._response(self.enlist, **body.model_dump())
+
+        @app.post("/start")
+        def _start():
+            return self._response(self.start)
+
+        @app.post("/commit")
+        def _commit(body: XidBody = Body(...)):
+            return self._response(self.commit, **body.model_dump())
+
+        @app.post("/abort")
+        def _abort(body: XidBody = Body(...)):
+            return self._response(self.abort, **body.model_dump())
+
+        @app.post("/setDieTime")
+        def _setDieTime(body: DieTime = Body(...)):
+            return self._response(self.setDieTime, **body.model_dump())
+        
+        @app.post("/ping")
+        def _ping():
+            return {}
 
     def _save_log(self):
         """(无锁)写日志"""
@@ -228,41 +274,6 @@ class TransactionManager:
         if xid in self._transactions:
             self._transactions.pop(xid)
         self._save_log()
-
-    def _response(self, func, **kwargs):
-        """捕获异常并返回结果"""
-        try:
-            return {"data": func(**kwargs)}
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"[TM] Error: {e}") # 会返回{"detail": ...}
-
-    def _define_routes(self):
-        """定义路由"""
-        app = self._app
-
-        @app.post("/enlist")
-        def _enlist(body: EnlistBody = Body(...)):
-            return self._response(self.enlist, **body.model_dump())
-
-        @app.post("/setDieTime")
-        def _setDieTime(body: DieTime = Body(...)):
-            return self._response(self.setDieTime, **body.model_dump())
-        
-        @app.post("/start")
-        def _start():
-            return self._response(self.start)
-
-        @app.post("/commit")
-        def _commit(body: XidBody = Body(...)):
-            return self._response(self.commit, **body.model_dump())
-
-        @app.post("/abort")
-        def _abort(body: XidBody = Body(...)):
-            return self._response(self.abort, **body.model_dump())
-
-        @app.post("/ping")
-        def _ping():
-            return {}
 
     def _recover(self):
         """从日志恢复状态(单进程启动无需加锁)"""
