@@ -16,8 +16,7 @@ from dotenv import load_dotenv
 load_dotenv(override=True)
 LOG_LEVEL            = str(os.getenv("LOG_LEVEL",            "INFO"))
 WAL_LOGS_DIR         = str(os.getenv("WAL_LOGS_DIR",         "data/wal_logs"))
-TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "15.0"))
-TIMEOUT_SLEEP_S      = float(os.getenv("TIMEOUT_SLEEP_S",    "1.0"))
+TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "2.0"))
 RM_FLIGHTS_PORT      = str(os.getenv("RM_FLIGHTS_PORT",      "8003"))
 RM_HOTELS_PORT       = str(os.getenv("RM_HOTELS_PORT",       "8004"))
 RM_CARS_PORT         = str(os.getenv("RM_CARS_PORT",         "8005"))
@@ -40,7 +39,6 @@ class TransactionManager:
     * 集中式两阶段提交(2PC)协调器, 全程WAL, 确保一致性(C)和持久性(D)
     * 提供给资源管理器(Resource Manager, RM)enlist接口, 注册RM的事务到TM
     * 提供给流程控制器(Workflow Controller, WC)start/commit/abort接口, 实现最高等级的一致性(Degree3 Serializable)
-       * commit/abort要求RM在线回复, 否则会一直阻塞等待
     * 可能存在宕机异常
     """
     def __init__(self):
@@ -74,20 +72,22 @@ class TransactionManager:
     # 被Resource Manager调用的方法
     # ============================================================
 
-    def enlist(self, xid: int, table_name: str):
+    def enlist(self, xid: int, table_name: str) -> str:
         """注册RM的事务到TM"""
         with self._lock:
             if xid not in self._transactions:
                 raise Exception(f"xid={xid} not found")
             if table_name not in self._transactions[xid]["tables"]:
                 self._transactions[xid]["tables"].append(table_name)
-                log = self._load_log()
-                if xid not in log["transactions"]:
-                    raise Exception(f"xid={xid} not found")
-                log["global_xid"] = self._global_xid
-                log["transactions"][xid] = self._transactions[xid]
-                self._save_log(log)
-                logging.info(f"[TM] xid={xid} RM_{table_name} enlisted")
+                self._save_log()
+                return "ENLIST"
+            else:
+                if self._transactions[xid]["state"] == TransactionState.COMMITTED:
+                    logging.info(f"[TM] xid={xid} RM_{table_name} recover COMMIT")
+                    return "COMMIT"
+                else:
+                    logging.info(f"[TM] xid={xid} RM_{table_name} recover ABORT")
+                    return "ABORT"
 
     # ============================================================
     # 被Workflow Controller调用的方法
@@ -106,59 +106,48 @@ class TransactionManager:
         """两阶段提交"""
         with self._lock:
             if xid not in self._transactions:
-                return
-        
-        # xid已发起提交, _transactions[xid]不会再被修改
-        tables = self._transactions[xid]["tables"]
+                raise Exception(f"xid={xid} not found")
+    
+            # xid已发起提交, _transactions[xid]不会再被修改
+            tables = self._transactions[xid]["tables"]
 
-        # prepare
-        with self._lock:
+            # prepare
             self._update(xid, state=TransactionState.PREPARED)
-        is_abort = False
-        done = set()
-        while len(done) < len(tables):
-            for table in list(set(tables) - done):
+            for table in tables:
                 rm_url = RM_URLS[table]
                 try:
                     res = requests.post(f"{rm_url}/prepare", json={"xid": xid}, timeout=TIMEOUT_CONNECT_S)
-                    if res.status_code == 200:
-                        done.add(table)
-                    else:
-                        logging.info(f"[TM] {rm_url} vote-abort xid={xid}, aborting ...")
+                    if res.status_code != 200:
+                        logging.info(f"[TM] xid={xid} {rm_url} vote-abort: {res.text}")
                         self.abort(xid)
-                        is_abort = True
-                        break
+                        raise Exception(f"xid={xid} {rm_url} fail to prepare: {res.text}")
                 except Exception as e:
-                    logging.warning(f"[TM] RM_{table} disconnected, please reconnect immediately!")
-                    logging.info(f"[TM] waiting {rm_url} to prepare xid={xid}: {e}")
-            if is_abort:
-                raise Exception(f"abort to commit because {rm_url} vote-abort")
-            time.sleep(TIMEOUT_SLEEP_S)
+                    logging.info(f"[TM] xid={xid} {rm_url} vote-abort: {e}")
+                    self.abort(xid)
+                    raise Exception(f"xid={xid} {rm_url} fail to prepare: {e}")
 
-        # commit
-        self._maybeDie("BeforeCommit")
-        with self._lock:
+            # commit
+            self._maybeDie("BeforeCommit")
             self._update(xid, state=TransactionState.COMMITTED)
-        self._maybeDie("AfterCommit")
-        done = set()
-        while len(done) < len(tables):
-            for table in list(set(tables) - done):
+            self._maybeDie("AfterCommit")
+            done = []
+            for table in tables:
                 rm_url = RM_URLS[table]
                 try:
                     res = requests.post(f"{rm_url}/commit", json={"xid": xid}, timeout=TIMEOUT_CONNECT_S)
                     if res.status_code == 200:
-                        done.add(table)
+                        logging.info(f"[TM] xid={xid} {rm_url} committed")
+                        done.append(table)
                     else:
-                        logging.info(f"[TM] {rm_url} fail to commit xid={xid}, retrying...: {e}")
+                        logging.info(f"[TM] xid={xid} {rm_url} fail to commit, retry whenever recovered: {e}")
                 except Exception as e:
-                    logging.warning(f"[TM] RM_{table} disconnected, please reconnect immediately!")
-                    logging.info(f"[TM] {rm_url} fail to commit xid={xid}, retrying...: {e}")
-            time.sleep(TIMEOUT_SLEEP_S)
-
-        # finish
-        with self._lock:
-            self._finish(xid)
-            logging.info(f"[TM] xid={xid} committed")
+                    logging.info(f"[TM] xid={xid} {rm_url} fail to commit, retry whenever recovered: {e}")
+            remain = list(set(tables) - set(done))
+            if len(remain) == 0:
+                self._finish(xid)
+                logging.info(f"[TM] xid={xid} committed")
+            else:
+                self._update(xid, tables=remain)
 
     def abort(self, xid: int):
         """回滚"""
@@ -166,31 +155,29 @@ class TransactionManager:
             if xid not in self._transactions:
                 return
 
-        # xid已发起回滚, _transactions[xid]不会再被修改
-        tables = self._transactions[xid]["tables"]
+            # xid已发起回滚, _transactions[xid]不会再被修改
+            tables = self._transactions[xid]["tables"]
 
-        # abort
-        with self._lock:
+            # abort
             self._update(xid, state=TransactionState.ABORTED)
-        done = set()
-        while len(done) < len(tables):
-            for table in list(set(tables) - done):
+            done = []
+            for table in tables:
                 rm_url = RM_URLS[table]
                 try:
                     res = requests.post(f"{rm_url}/abort", json={"xid": xid}, timeout=TIMEOUT_CONNECT_S)
                     if res.status_code == 200:
-                        done.add(table)
+                        logging.info(f"[TM] xid={xid} {rm_url} aborted")
+                        done.append(table)
                     else:
-                        logging.info(f"[TM] {rm_url} fail to abort xid={xid}, retrying...: {e}")
+                        logging.info(f"[TM] xid={xid} {rm_url} fail to abort, retry whenever recovered: {e}")
                 except Exception as e:
-                    logging.warning(f"[TM] RM_{table} disconnected, please reconnect immediately!")
-                    logging.info(f"[TM] {rm_url} fail to abort xid={xid}, retrying...: {e}")
-            time.sleep(TIMEOUT_SLEEP_S)
-
-        # finish
-        with self._lock:
-            self._finish(xid)
-            logging.info(f"[TM] xid={xid} aborted")
+                    logging.info(f"[TM] xid={xid} {rm_url} fail to abort, retry whenever recovered: {e}")
+            remain = list(set(tables) - set(done))
+            if len(remain) == 0:
+                self._finish(xid)
+                logging.info(f"[TM] xid={xid} aborted")
+            else:
+                self._update(xid, tables=remain)
 
     def setDieTime(self, dieTime: str):
         """设置宕机时间点"""
@@ -201,51 +188,46 @@ class TransactionManager:
     # 内部方法
     # ============================================================
 
-    def _save_log(self, log: dict):
+    def _save_log(self):
         """(无锁)写日志"""
         self._log_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._log_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({
+            "global_xid": self._global_xid, 
+            "transactions": self._transactions
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self._log_file)
 
-    def _load_log(self) -> dict:
+    def _load_log(self):
         """(无锁)读日志"""
-        log: dict = {"global_xid": 1, "transactions": {}}
         if not self._log_file.exists():
-            self._save_log(log)
+            self._global_xid = 1
+            self._transactions = {}
+            self._save_log()
         log = json.loads(self._log_file.read_text(encoding="utf-8"))
-        log["transactions"] = {int(k): v for k, v in log["transactions"].items()} # json在dump会将key的int转为str
-        return log
+        self._global_xid = log["global_xid"]
+        self._transactions = {int(k): v for k, v in log["transactions"].items()} # json在dump会将key的int转为str
 
     def _update(self, xid: int, state: Optional[str] = None, tables: Optional[list[str]] = None):
         """(无锁)更新事务状态"""
         if state is None and tables is None:
             return
-        log = self._load_log()
-        transactions = log["transactions"]
-        if xid not in transactions:
-            if xid not in self._transactions:
-                self._transactions[xid] = {
-                    "state": TransactionState.INITIAL,
-                    "transactions": []
-                }
-            transactions[xid] = self._transactions[xid]
+        if xid not in self._transactions:
+            self._transactions[xid] = {
+                "state": TransactionState.INITIAL,
+                "transactions": []
+            }
         if state is not None:
-            transactions[xid]["state"] = state
+            self._transactions[xid]["state"] = state
         if tables is not None:
-            transactions[xid]["tables"] = tables
-        log["global_xid"] = self._global_xid
-        self._save_log(log)
+            self._transactions[xid]["tables"] = tables
+        self._save_log()
 
     def _finish(self, xid: int):
         """(无锁)结束事务"""
         if xid in self._transactions:
             self._transactions.pop(xid)
-        log = self._load_log()
-        transactions: dict = log["transactions"]
-        if xid in transactions:
-            transactions.pop(xid)
-            self._save_log(log)
+        self._save_log()
 
     def _response(self, func, **kwargs):
         """捕获异常并返回结果"""
@@ -284,20 +266,17 @@ class TransactionManager:
 
     def _recover(self):
         """从日志恢复状态(单进程启动无需加锁)"""
-        log = self._load_log()
-        self._global_xid = log["global_xid"]
-        self._transactions = log["transactions"]
-        # 未提交事务统一回滚
+        self._load_log()
         to_commit = []
         to_abort = []
         for xid, transaction in self._transactions.items():
             if transaction["state"] == TransactionState.COMMITTED:
                 to_commit.append(xid)
+            # 未提交事务统一回滚
             if transaction["state"] != TransactionState.COMMITTED:
                 transaction["state"] = TransactionState.ABORTED
                 to_abort.append(xid)
-        self._save_log(log)
-        # 对日志中的事务全部提交或回滚
+        self._save_log()
         for xid in to_commit:
             self.commit(xid)
         for xid in to_abort:

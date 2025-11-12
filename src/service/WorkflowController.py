@@ -81,12 +81,12 @@ class WorkflowController:
         """
         Start a new transaction, and return its transaction id.
         """
-        xid = self._call_tm("/start")
         with self._lock:
+            xid = self._call_tm("/start")
             self._xids.append(xid)
-            self._save_log(self._xids)
-        logging.info(f"[WC] xid={xid} started")
-        return xid
+            self._save_log()
+            logging.info(f"[WC] xid={xid} started")
+            return xid
 
     def commit(self, xid: int):
         """
@@ -98,10 +98,9 @@ class WorkflowController:
         with self._lock:
             if xid not in self._xids:
                 raise Exception(f"Invalid xid={xid}")
-        self._call_tm("/commit", json={"xid": xid})
-        with self._lock:
+            self._call_tm("/commit", json={"xid": xid})
             self._xids.remove(xid)
-            self._save_log(self._xids)
+            self._save_log()
             logging.info(f"[WC] xid={xid} committed")
 
     def abort(self, xid: int):
@@ -114,10 +113,9 @@ class WorkflowController:
         with self._lock:
             if xid not in self._xids:
                 raise Exception(f"Invalid xid={xid}")
-        self._call_tm("/abort", json={"xid": xid})
-        with self._lock:
+            self._call_tm("/abort", json={"xid": xid})
             self._xids.remove(xid)
-            self._save_log(self._xids)
+            self._save_log()
             logging.info(f"[WC] xid={xid} aborted")
 
     # ============================================================
@@ -637,25 +635,26 @@ class WorkflowController:
     # 内部方法
     # ============================================================
 
-    def _save_log(self, log: list[int]):
+    def _save_log(self):
         """(无锁)写日志"""
         self._log_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._log_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(self._xids, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self._log_file)
 
-    def _load_log(self) -> list:
+    def _load_log(self):
         """(无锁)读日志"""
-        log: list = []
         if not self._log_file.exists():
-            self._save_log(log)
-        return json.loads(self._log_file.read_text(encoding="utf-8"))
+            self._xids = []
+            self._save_log()
+        self._xids = json.loads(self._log_file.read_text(encoding="utf-8"))
 
     def _call_tm(self, path: str, **kwargs):
         """调用TM接口"""
         url = f"{TM_URL}{path}"
         res = requests.post(url, **kwargs, timeout=TIMEOUT_CONNECT_S)
         if res.status_code == 200:
+            logging.info(f"[WC] {url} -> {res.json()}")
             return res.json()["data"] if "data" in res.json() else res.json()
         else:
             raise Exception(f"TM call failed: {res.text}")
@@ -665,6 +664,7 @@ class WorkflowController:
         url = f"{RM_URLS[table]}{path}"
         res = requests.post(url, **kwargs, timeout=TIMEOUT_CONNECT_S)
         if res.status_code == 200:
+            logging.info(f"[WC] {url} -> {res.json()}")
             return res.json()["data"] if "data" in res.json() else res.json()
         else:
             raise Exception(f"RM_{table} call failed: {res.text}")
@@ -774,7 +774,7 @@ class WorkflowController:
 
     def _recover(self):
         """从日志恢复活跃事务(单进程启动无需加锁)"""
-        self._xids = self._load_log()
+        self._load_log()
 
     def _reconnect(self) -> bool:
         """尝试重连"""

@@ -6,14 +6,9 @@ from dotenv import load_dotenv
 
 
 load_dotenv(override=True)
-LOG_LEVEL         = str(os.getenv("LOG_LEVEL",           "INFO"))
 TIMEOUT_CONNECT_S = float(os.getenv("TIMEOUT_CONNECT_S", "15.0"))
 WC_PORT           = str(os.getenv("WC_PORT",             "8001"))
 WC_URL = f"http://localhost:{WC_PORT}"
-logging.basicConfig(
-    level=getattr(logging, LOG_LEVEL),
-    format="%(levelname)s:     [%(asctime)s] %(message)s",
-)
 
 
 class Client:
@@ -54,7 +49,6 @@ class Client:
         """
         self._call_wc("/commit", {"xid": self.xid})
         logging.info(f"[Client] xid={self.xid} committed")
-        self.xid = None
         return True
 
     def abort(self):
@@ -66,9 +60,17 @@ class Client:
         """
         if self.xid is None:
             return
-        self._call_wc("/abort", {"xid": self.xid})
-        logging.info(f"[Client] xid={self.xid} aborted")
-        self.xid = None
+        try:
+            res = requests.post(f"{WC_URL}/abort", json={"xid": self.xid}, timeout=TIMEOUT_CONNECT_S)
+            if res.status_code == 200:
+                # logging.info(f"[Client] {WC_URL}{endpoint} -> {res.json()}")
+                logging.info(f"[Client] xid={self.xid} aborted")
+                self.xid = None
+                return res.json()["data"] if "data" in res.json() else res.json()
+            else:
+                raise Exception(res.text)
+        except Exception as e:
+            raise Exception(f"[Client] call /abort failed: {e}")
 
     # ============================================================
     # 管理员接口
@@ -162,6 +164,7 @@ class Client:
         try:
             res = requests.post(f"{WC_URL}{endpoint}", json=payload, timeout=TIMEOUT_CONNECT_S)
             if res.status_code == 200:
+                logging.info(f"[Client] {WC_URL}{endpoint} -> {res.json()}")
                 return res.json()["data"] if "data" in res.json() else res.json()
             else:
                 raise Exception(res.text)

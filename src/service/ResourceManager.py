@@ -84,10 +84,7 @@ class ResourceManager:
     def read(self, xid: int, key: str) -> dict | None:
         """根据主键查找一行"""
         # 同一xid串行无需加锁
-        try:
-            self._start(xid)
-        except Exception:
-            return None
+        self._start(xid)
         snapshot = self._snapshots[xid]
         row = snapshot.read(key)
         if row is None:
@@ -111,20 +108,18 @@ class ResourceManager:
 
     def prepare(self, xid: int):
         """写日志, 未落盘则会失败"""
-        self._maybeDie("BeforePrepare")
         with self._lock:
+            self._maybeDie("BeforePrepare")
             if xid not in self._snapshots:
                 raise Exception(f"xid={xid} not found")
-            log = self._load_log()
-            log[xid] = self._snapshots[xid].to_dict()
-            self._save_log(log)
+            self._save_log()
             logging.info(f"[RM_{self.table_name}] xid={xid} prepared")
-        self._maybeDie("AfterPrepare")
+            self._maybeDie("AfterPrepare")
 
     def commit(self, xid: int):
         """提交事务, 并删除日志"""
-        self._maybeDie("BeforeCommit")
         with self._lock:
+            self._maybeDie("BeforeCommit")
             if xid not in self._snapshots:
                 return
             self._snapshots[xid].commit()
@@ -133,8 +128,8 @@ class ResourceManager:
 
     def abort(self, xid: int):
         """回滚事务, 并删除日志"""
-        self._maybeDie("BeforeAbort")
         with self._lock:
+            self._maybeDie("BeforeAbort")
             if xid not in self._snapshots:
                 return
             self._snapshots[xid].abort()
@@ -145,46 +140,41 @@ class ResourceManager:
     # 内部方法
     # ============================================================
 
-    def _save_log(self, log: dict):
+    def _save_log(self):
         """(无锁)写日志"""
         self._log_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._log_file.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({xid: snapshot.to_dict() for xid, snapshot in self._snapshots.items()}, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, self._log_file)
 
     def _load_log(self) -> dict:
         """(无锁)读日志"""
-        log: dict = {}
         if not self._log_file.exists():
-            self._save_log(log)
+            self._snapshots = {}
+            self._save_log()
         log = json.loads(self._log_file.read_text(encoding="utf-8"))
-        return {int(k): v for k, v in log.items()} # json在dump会将key的int转为str
+        for xid, snapshot_dict in log.items(): # json在dump会将key的int转为str
+            self._snapshots[int(xid)] = Snapshot.from_dict(snapshot_dict, self._table, self._lock_manager)
 
     def _start(self, xid: int):
         """启动事务"""
-        isNew = False
         with self._lock:
-            if xid not in self._snapshots:
-                self._snapshots[xid] = Snapshot(xid, self._table, self._lock_manager)
-                isNew = True
-        if isNew:
+            if xid in self._snapshots:
+                return
+            self._snapshots[xid] = Snapshot(xid, self._table, self._lock_manager)
             try:
                 res = requests.post(f"{TM_URL}/enlist", json={"xid": xid, "table_name": self.table_name}, timeout=TIMEOUT_CONNECT_S)
                 if res.status_code != 200:
                     raise Exception(f"enlist TM failed: {res.text}")
             except Exception as e:
                 raise Exception(f"enlist TM failed: {e}")
-            logging.info(f"[RM_{self.table_name}] xid={xid} started")
-        self._maybeDie("AfterEnlist")
+            self._maybeDie("AfterEnlist")
 
     def _finish(self, xid: int):
         """(无锁)结束事务"""
         if xid in self._snapshots:
             self._snapshots.pop(xid)
-        log = self._load_log()
-        if xid in log:
-            log.pop(xid)
-            self._save_log(log)
+            self._save_log()
 
     def _response(self, func, **kwargs):
         """捕获异常并返回结果"""
@@ -235,9 +225,27 @@ class ResourceManager:
 
     def _recover(self):
         """从日志恢复未完成事务(单进程启动无需加锁)"""
-        log = self._load_log()
-        for xid, snapshot_dict in log.items():
-            self._snapshots[xid] = Snapshot.from_dict(snapshot_dict, self._table, self._lock_manager)
+        self._load_log()
+        to_commit = []
+        to_abort = []
+        for xid in self._snapshots:
+            try:
+                res = requests.post(f"{TM_URL}/enlist", json={"xid": xid, "table_name": self.table_name}, timeout=TIMEOUT_CONNECT_S)
+                if res.status_code == 200:
+                    action = res.json().get("data")
+                    logging.info(f"[RM_{self.table_name}] xid={xid} {action}")
+                    if action == "COMMIT":
+                        to_commit.append(xid)
+                    elif action == "ABORT":
+                        to_abort.append(xid)
+                else:
+                    raise Exception(f"enlist TM failed: {res.text}")
+            except Exception as e:
+                raise Exception(f"enlist TM failed: {e}")
+        for xid in to_commit:
+            self.commit(xid)
+        for xid in to_abort:
+            self.abort(xid)
 
     def _maybeDie(self, trigger: str):
         """检查dieTime是否符合当前操作, 决定是否触发宕机"""

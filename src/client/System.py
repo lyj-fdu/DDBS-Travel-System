@@ -10,7 +10,6 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv(override=True)
-LOG_LEVEL            = str(os.getenv("LOG_LEVEL",            "INFO"))
 RUNTIME_LOGS_DIR     = Path(os.getenv("RUNTIME_LOGS_DIR",    "data/runtime_logs")) / datetime.now().strftime("%Y.%m.%d_%H.%M.%S")
 PYTHONPATH           = str(os.getenv("PYTHONPATH"))
 TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "15.0"))
@@ -22,10 +21,6 @@ RM_HOTELS_PORT       = str(os.getenv("RM_HOTELS_PORT",       "8004"))
 RM_CARS_PORT         = str(os.getenv("RM_CARS_PORT",         "8005"))
 RM_RESERVATIONS_PORT = str(os.getenv("RM_RESERVATIONS_PORT", "8006"))
 RUNTIME_LOGS_DIR.mkdir(parents=True, exist_ok=True)
-logging.basicConfig(
-    level=getattr(logging, LOG_LEVEL),
-    format="%(levelname)s:     %(message)s",
-)
 
 
 class System:
@@ -181,11 +176,12 @@ class System:
         if who == "ALL":
             for name in list(self.procs.keys()):
                 self.stop(name)
+            return True
         if who in self.services:
             self.stop(who)
+            return True
         else:
             return False
-        return True
 
     # ============================================================
     # 内部方法
@@ -195,16 +191,14 @@ class System:
         """启动单个服务进程"""
         logfile = RUNTIME_LOGS_DIR / f"{name}.log"
         
-        # 确保子进程日志使用追加模式打开
-        with open(logfile, "a", encoding="utf-8") as f:
-            # 使用 subprocess 启动子进程，将 stdout 和 stderr 重定向到日志文件
-            proc = subprocess.Popen(
-                [sys.executable, "-m"] + args,
-                stdout=f,  # 标准输出重定向到日志文件
-                stderr=subprocess.STDOUT,  # 错误输出也重定向到日志文件
-                cwd=str(Path(os.getenv("PYTHONPATH", "."))),  # 确保设置正确的工作目录
-                start_new_session=True  # 启动新会话
-            )
+        f = open(logfile, "a", encoding="utf-8")
+        proc = subprocess.Popen(
+            [sys.executable, "-m"] + args,
+            stdout=f,
+            stderr=subprocess.STDOUT,
+            cwd=str(Path(os.getenv("PYTHONPATH", "."))),
+            start_new_session=True
+        )
 
         self.procs[name] = proc
         logging.info(f"[STARTED] {name} (PID={proc.pid}) -> {logfile}")
