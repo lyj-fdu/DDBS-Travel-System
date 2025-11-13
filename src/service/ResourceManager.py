@@ -17,14 +17,10 @@ from storage.Snapshot import Snapshot
 
 load_dotenv(override=True)
 WAL_LOGS_DIR      = str(os.getenv("WAL_LOGS_DIR",        "data/wal_logs"))
-TM_PORT           = str(os.getenv("TM_PORT",             "8001"))
+TM_PORT           = int(os.getenv("TM_PORT",             "8001"))
 TIMEOUT_CONNECT_S = float(os.getenv("TIMEOUT_CONNECT_S", "2.0"))
 LOG_LEVEL         = str(os.getenv("LOG_LEVEL",           "INFO"))
 TM_URL = f"http://localhost:{TM_PORT}"
-logging.basicConfig(
-    level=getattr(logging, LOG_LEVEL),
-    format="%(levelname)s:     [%(asctime)s] %(message)s",
-)
 
 
 class ResourceManager:
@@ -298,7 +294,12 @@ if __name__ == "__main__":
     if len(sys.argv) < 3:
         print("Usage: python ResourceManager.py <PORT> <TABLE_NAME>")
         sys.exit(1)
-
+    
+    logging.basicConfig(
+        level=getattr(logging, LOG_LEVEL),
+        format="%(levelname)s:     [%(asctime)s] %(message)s",
+    )
+    
     port = int(sys.argv[1])
     table_name = sys.argv[2]
     rm = ResourceManager(table_name)

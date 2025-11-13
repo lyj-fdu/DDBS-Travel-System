@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 
 
 load_dotenv(override=True)
-WC_PORT           = str(os.getenv("WC_PORT",             "8001"))
+WC_PORT           = int(os.getenv("WC_PORT",             "8001"))
 TIMEOUT_CONNECT_S = float(os.getenv("TIMEOUT_CONNECT_S", "2.0"))
 WC_URL = f"http://localhost:{WC_PORT}"
 

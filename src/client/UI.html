@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Travel Client</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background: #f7f7f7;
+            font-size: 14px;
+        }
+        button {
+            margin: 3px;
+            padding: 5px 12px;
+            border-radius: 5px;
+        }
+        input, select {
+            margin: 3px;
+            padding: 4px;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        pre {
+            background: #eee;
+            padding: 10px;
+            border-radius: 6px;
+            font-size: 13px;
+            white-space: pre-wrap;     /* 关键：自动换行 */
+            word-wrap: break-word;
+        }
+        .section {
+            background: #fff;
+            padding: 10px;
+            margin-bottom: 12px;
+            border-radius: 6px;
+            box-shadow: 0 0 4px rgba(0,0,0,0.08);
+        }
+        .layout {
+            display: grid;
+            grid-template-columns: 1fr 1.3fr;
+            grid-template-rows: 220px 1fr;
+            gap: 12px;
+        }
+
+        #tc { grid-column: 1; grid-row: 1; }
+        #ci { grid-column: 1; grid-row: 2; }
+        #dbv { 
+            grid-column: 2; 
+            grid-row: 1 / span 2; 
+            overflow: auto; 
+        }
+
+        table {
+            border-collapse: collapse;
+            margin-bottom: 10px;
+            font-size: 13px;
+        }
+        table th, table td {
+            border: 1px solid #aaa;
+            padding: 4px 6px;
+        }
+        table th {
+            background: #f0f0f0;
+        }
+    </style>
+</head>
+
+<body>
+    <h2>🧩 Distributed Travel System - Web UI</h2>
+
+    <div class="layout">
+        
+        <div class="section" id="tc">
+            <h3 style="margin-top:0;">Transaction</h3>
+            <button onclick="callAPI('/start')">Start</button>
+            <button onclick="callAPI('/commit')">Commit</button>
+            <button onclick="callAPI('/abort')">Abort</button>
+            <p style="margin-top:8px;">Current XID: <span id="xid">None</span></p>
+        </div>
+
+        <div class="section" id="ci">
+            <h3 style="margin-top:0;">Client API</h3>
+
+            <label>Select method:</label>
+            <select id="apiSelect" onchange="renderInputs()">
+                <option value="">-- Choose --</option>
+            </select>
+
+            <div id="inputArea"></div>
+
+            <button onclick="runMethod()">Run</button>
+            <pre id="result"></pre>
+        </div>
+
+        <div class="section" id="dbv">
+            <h3 style="margin-top:0;">Database Viewer</h3>
+            <button onclick="loadDB()">Reload</button>
+            <div id="db" style="margin-top:10px;"></div>
+        </div>
+
+    </div>
+
+<script>
+/* ======================== 方法列表 ======================== */
+const clientMethods = [
+    "addFlight", "deleteFlight",
+    "addRooms", "deleteRooms",
+    "addCars", "deleteCars",
+    "newCustomer", "deleteCustomer",
+
+    "queryFlight", "queryFlightPrice",
+    "queryRooms", "queryRoomsPrice",
+    "queryCars", "queryCarsPrice",
+    "queryCustomerBill",
+
+    "reserveFlight", "reserveCar", "reserveRoom",
+    "reserveItinerary"
+];
+
+/* ============= 参数模板（新增：示例自动填充） ============= */
+const exampleValues = {
+    flightNum: "CA100",
+    numSeats: 100,
+    price: 500,
+
+    location: "SFO",
+    numRooms: 50,
+    numCars: 30,
+
+    custName: "Alice",
+
+    flightNumList: "347,3471",
+    needCar: "true",
+    needRoom: "false"
+};
+
+/* --- 参数定义 --- */
+const methodArgs = {
+    addFlight: ["flightNum", "numSeats", "price"],
+    deleteFlight: ["flightNum"],
+    addRooms: ["location", "numRooms", "price"],
+    deleteRooms: ["location", "numRooms"],
+    addCars: ["location", "numCars", "price"],
+    deleteCars: ["location", "numCars"],
+
+    newCustomer: ["custName"],
+    deleteCustomer: ["custName"],
+
+    queryFlight: ["flightNum"],
+    queryFlightPrice: ["flightNum"],
+    queryRooms: ["location"],
+    queryRoomsPrice: ["location"],
+    queryCars: ["location"],
+    queryCarsPrice: ["location"],
+    queryCustomerBill: ["custName"],
+
+    reserveFlight: ["custName", "flightNum"],
+    reserveCar: ["custName", "location"],
+    reserveRoom: ["custName", "location"],
+    reserveItinerary: ["custName", "flightNumList", "location", "needCar", "needRoom"]
+};
+
+/* ======================== 初始化方法列表 ======================== */
+window.onload = () => {
+    const sel = document.getElementById("apiSelect");
+    clientMethods.forEach(m => {
+        sel.innerHTML += `<option>${m}</option>`;
+    });
+};
+
+/* ======================== 渲染输入框（含示例值） ======================== */
+function renderInputs() {
+    const method = document.getElementById("apiSelect").value;
+    const div = document.getElementById("inputArea");
+    div.innerHTML = "";
+    if (!method) return;
+
+    (methodArgs[method] || []).forEach(a => {
+        let example = exampleValues[a] || "";
+        div.innerHTML += `
+            <label>${a}:</label>
+            <input id="${a}" value="${example}" placeholder="${a}">
+            <br>`;
+    });
+}
+
+/* ======================== 执行 API ======================== */
+async function runMethod() {
+    const method = document.getElementById("apiSelect").value;
+    const inputs = document.querySelectorAll("#inputArea input");
+
+    let params = {};
+    for (let inp of inputs) {
+        let val = inp.value;
+
+        if (inp.id === "flightNumList") {
+            val = val.split(",").map(v => v.trim());
+        }
+        if (val === "true") val = true;
+        if (val === "false") val = false;
+
+        params[inp.id] = val;
+    }
+
+    const res = await fetch("/api/" + method, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(params)
+    });
+
+    const data = await res.json();
+    document.getElementById("result").textContent =
+        JSON.stringify(data, null, 2);
+}
+
+/* ======================== Transaction Control ======================== */
+async function callAPI(endpoint) {
+    const res = await fetch(endpoint, { method: "POST" });
+    const data = await res.json();
+
+    document.getElementById("result").textContent =
+        JSON.stringify(data, null, 2);
+
+    if (data.xid) document.getElementById("xid").textContent = data.xid;
+}
+
+/* ======================== Database Viewer ======================== */
+async function loadDB() {
+    const res = await fetch("/db");
+    const data = await res.json();
+
+    let html = "";
+    for (const [tableName, tableObj] of Object.entries(data)) {
+        const rows = tableObj.rows || [];
+        html += `<h4>${tableName}</h4>`;
+
+        if (rows.length === 0) {
+            html += `<p><i>(empty)</i></p>`;
+            continue;
+        }
+
+        const keys = Object.keys(rows[0]).filter(
+            k => k !== "_isdeleted" && k !== "__class__"
+        );
+
+        html += "<table><tr>" +
+            keys.map(k => `<th>${k}</th>`).join("") +
+            "</tr>";
+
+        rows.forEach(row => {
+            html += "<tr>";
+            keys.forEach(k => {
+                const v = Array.isArray(row[k])
+                    ? JSON.stringify(row[k])
+                    : row[k];
+                html += `<td>${v}</td>`;
+            });
+            html += "</tr>";
+        });
+
+        html += "</table>";
+    }
+
+    document.getElementById("db").innerHTML = html;
+}
+</script>
+
+</body>
+</html>

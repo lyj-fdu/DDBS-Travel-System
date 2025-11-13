@@ -20,14 +20,6 @@ RUNTIME_LOGS_DIR    = str(os.getenv("RUNTIME_LOGS_DIR",      "data/runtime_logs"
 TIMEOUT_CONNECT_S   = float(os.getenv("TIMEOUT_CONNECT_S",   "2.0"))
 TIMEOUT_RECONNECT_S = float(os.getenv("TIMEOUT_RECONNECT_S", "5.0"))
 TIMEOUT_TEST_S      = float(os.getenv("TIMEOUT_TEST_S",      "60.0"))
-(Path(RUNTIME_LOGS_DIR) / "SystemTester.log").unlink(missing_ok=True)
-logging.basicConfig(
-    level=getattr(logging, "INFO"),
-    format="%(levelname)s:     [%(asctime)s] %(message)s",
-    handlers=[
-        logging.FileHandler(Path(RUNTIME_LOGS_DIR) / "SystemTester.log", mode="a", encoding="utf-8"),
-    ]
-)
 
 
 class SystemTester:
@@ -353,6 +345,14 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python SystemTester.py <script_dir>")
         sys.exit(1)
+    (Path(RUNTIME_LOGS_DIR) / "SystemTester.log").unlink(missing_ok=True)
+    logging.basicConfig(
+        level=getattr(logging, "INFO"),
+        format="%(levelname)s:     [%(asctime)s] %(message)s",
+        handlers=[
+            logging.FileHandler(Path(RUNTIME_LOGS_DIR) / "SystemTester.log", mode="a", encoding="utf-8"),
+        ]
+    )
     tester = SystemTester()
     script_dir = Path(sys.argv[1])
     for script_path in script_dir.glob("*"):

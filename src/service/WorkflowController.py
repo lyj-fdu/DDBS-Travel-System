@@ -15,11 +15,11 @@ from storage.Database import Flight, Hotel, Car, Reservation
 
 load_dotenv(override=True)
 WAL_LOGS_DIR         = str(os.getenv("WAL_LOGS_DIR",         "data/wal_logs"))
-TM_PORT              = str(os.getenv("TM_PORT",              "8002"))
-RM_FLIGHTS_PORT      = str(os.getenv("RM_FLIGHTS_PORT",      "8003"))
-RM_HOTELS_PORT       = str(os.getenv("RM_HOTELS_PORT",       "8004"))
-RM_CARS_PORT         = str(os.getenv("RM_CARS_PORT",         "8005"))
-RM_RESERVATIONS_PORT = str(os.getenv("RM_RESERVATIONS_PORT", "8006"))
+TM_PORT              = int(os.getenv("TM_PORT",              "8002"))
+RM_FLIGHTS_PORT      = int(os.getenv("RM_FLIGHTS_PORT",      "8003"))
+RM_HOTELS_PORT       = int(os.getenv("RM_HOTELS_PORT",       "8004"))
+RM_CARS_PORT         = int(os.getenv("RM_CARS_PORT",         "8005"))
+RM_RESERVATIONS_PORT = int(os.getenv("RM_RESERVATIONS_PORT", "8006"))
 TIMEOUT_SLEEP_S      = float(os.getenv("TIMEOUT_SLEEP_S",    "0.2"))
 TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "2.0"))
 LOG_LEVEL            = str(os.getenv("LOG_LEVEL",            "INFO"))
@@ -30,10 +30,6 @@ RM_URLS = {
     "CARS":         f"http://localhost:{RM_CARS_PORT}",
     "RESERVATIONS": f"http://localhost:{RM_RESERVATIONS_PORT}",
 }
-logging.basicConfig(
-    level=getattr(logging, LOG_LEVEL),
-    format="%(levelname)s:     [%(asctime)s] %(message)s",
-)
 
 
 class WorkflowController:
@@ -594,18 +590,30 @@ class WorkflowController:
             if flight is None or int(flight["numAvail"]) <= 0:
                 logging.warning(f"reserveItinerary failed. flight {flightNum} unavailable or not found.")
                 return False
+            for resvRecord in reservation["resvRecords"]:
+                if Reservation.getResvType(resvRecord) == Reservation.Type.FLIGHT and Reservation.getResvKey(resvRecord) == flightNum:
+                    logging.warning(f"reserveItinerary failed. flight already reserved flightNum={flightNum}")
+                    return False
         hotel = None
-        car = None
         if needRoom:
             hotel = self._call_rm("HOTELS", "/read", json={"xid": xid, "key": location})
             if hotel is None or int(hotel["numAvail"]) <= 0:
                 logging.warning(f"reserveItinerary failed. hotel at {location} unavailable or not found.")
                 return False
+            for resvRecord in reservation["resvRecords"]:
+                if Reservation.getResvType(resvRecord) == Reservation.Type.HOTEL and Reservation.getResvKey(resvRecord) == location:
+                    logging.warning(f"reserveItinerary failed. room already reserved location={location}")
+                    return False
+        car = None
         if needCar:
             car = self._call_rm("CARS", "/read", json={"xid": xid, "key": location})
             if car is None or int(car["numAvail"]) <= 0:
                 logging.warning(f"reserveItinerary failed. car rental at {location} unavailable or not found.")
                 return False
+            for resvRecord in reservation["resvRecords"]:
+                if Reservation.getResvType(resvRecord) == Reservation.Type.CAR and Reservation.getResvKey(resvRecord) == location:
+                    logging.warning(f"reserveItinerary failed. car already reserved location={location}")
+                    return False
         updatedReservation = Reservation(reservation["custName"], reservation["resvRecords"])
         for flightNum in flightNumList:
             flight = self._call_rm("FLIGHTS", "/read", json={"xid": xid, "key": flightNum})
@@ -859,6 +867,11 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python WorkflowController.py <PORT>")
         sys.exit(1)
+
+    logging.basicConfig(
+        level=getattr(logging, LOG_LEVEL),
+        format="%(levelname)s:     [%(asctime)s] %(message)s",
+    )
 
     port = int(sys.argv[1])
     wc = WorkflowController()

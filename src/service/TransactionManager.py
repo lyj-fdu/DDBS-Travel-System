@@ -14,10 +14,10 @@ from dotenv import load_dotenv
 
 load_dotenv(override=True)
 WAL_LOGS_DIR         = str(os.getenv("WAL_LOGS_DIR",         "data/wal_logs"))
-RM_FLIGHTS_PORT      = str(os.getenv("RM_FLIGHTS_PORT",      "8003"))
-RM_HOTELS_PORT       = str(os.getenv("RM_HOTELS_PORT",       "8004"))
-RM_CARS_PORT         = str(os.getenv("RM_CARS_PORT",         "8005"))
-RM_RESERVATIONS_PORT = str(os.getenv("RM_RESERVATIONS_PORT", "8006"))
+RM_FLIGHTS_PORT      = int(os.getenv("RM_FLIGHTS_PORT",      "8003"))
+RM_HOTELS_PORT       = int(os.getenv("RM_HOTELS_PORT",       "8004"))
+RM_CARS_PORT         = int(os.getenv("RM_CARS_PORT",         "8005"))
+RM_RESERVATIONS_PORT = int(os.getenv("RM_RESERVATIONS_PORT", "8006"))
 TIMEOUT_CONNECT_S    = float(os.getenv("TIMEOUT_CONNECT_S",  "2.0"))
 LOG_LEVEL            = str(os.getenv("LOG_LEVEL",            "INFO"))
 RM_URLS = {
@@ -26,10 +26,6 @@ RM_URLS = {
     "CARS":         f"http://localhost:{RM_CARS_PORT}",
     "RESERVATIONS": f"http://localhost:{RM_RESERVATIONS_PORT}"
 }
-logging.basicConfig(
-    level=getattr(logging, LOG_LEVEL),
-    format="%(levelname)s:     [%(asctime)s] %(message)s",
-)
 
 
 class TransactionManager:
@@ -332,6 +328,11 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python TransactionManager.py <PORT>")
         sys.exit(1)
+    
+    logging.basicConfig(
+        level=getattr(logging, LOG_LEVEL),
+        format="%(levelname)s:     [%(asctime)s] %(message)s",
+    )
 
     port = int(sys.argv[1])
     tm = TransactionManager()

@@ -4,27 +4,29 @@
 
 本项目实现了一个基于Python与FastAPI的分布式旅游预订系统，具备完整的分布式事务处理功能。系统严格遵循ACID原则，通过两阶段提交(2PC)、严格两阶段锁协议(2PL)和预写日志(WAL)实现高一致性与可恢复性。模块化的架构设计、微服务式通信方式以及完善的自动化测试框架，具有良好的可复现性与扩展性。
 
+![ClientUI](./docs/ClientUI.png)
+
 # 主要贡献
 
 1. **系统重构与语言迁移**：将原 Java 版本的分布式旅游订票系统完整重构为 Python 版本。使用 FastAPI 替代 Java RMI，实现基于微服务架构的进程间通信，更符合现代分布式数据库系统的设计理念。
 2. **分层结构优化**：项目结构按 客户端(Client)、服务器(Server)、存储(Storage) 三层划分(原有版本文件混杂在单层结构中)，各层职责清晰，模块化程度高，便于维护与扩展。
-    * 存储层新增数据库管理(Database)、锁管理器(LockManager)、事务快照(Snapshot)等模块。
+    * 存储层实现数据库管理(Database)、锁管理器(LockManager)、事务快照(Snapshot)等模块。
     * 服务器层包含 WC、TM 与各 RM。
     * 客户端层提供系统启动控制(System)与用户交互(Client)逻辑。
 3. **系统实现与验证**：完整实现项目要求的所有接口与事务逻辑，并通过 [CS223 Project 2](https://ics.uci.edu/~cs223/projects/projects2.html) 的 [官方测试集](https://ics.uci.edu/~cs223/projects/test2.zip) 的全部用例验证，确保系统在功能正确性。
+4. **可视化前端构建**：新增基于 FastAPI 的 Web UI，提供可交互的系统操作界面。UI 支持事务管理（start/commit/abort）、调用全部 Client 接口、自动生成参数输入栏以及数据库状态可视化（表格化展示 JSON 数据），可直接用于调试、验证与演示整个分布式系统的行为，大幅提升系统的可用性与可观察性。
 
 # 项目要求
 
 数据库中的关系表: 
-1. FLIGHTS(flightNum, price, numSeats, numAvail)：航班信息表。
-2. HOTELS(location, price, numRooms, numAvail)：酒店信息表。
-3. CARS(location, price, numCars, numAvail)：租车信息表。
+1. FLIGHTS(flightNum, price, numSeats, numAvail)：航班资源表。
+2. HOTELS(location, price, numRooms, numAvail)：酒店资源表。
+3. CARS(location, price, numCars, numAvail)：汽车资源表。
 4. RESERVATIONS(custName, resvRecords)：客户预订表，其中 resvRecords 为一个列表，存储若干三元组 (resvType, resvKey, price)。由于系统仅支持行级锁(row-level locking)，resvRecords 被整体存储为列表结构以确保一致性。
 
 操作假设: 
 1. 系统仅包含一家航空公司，同一航班(flightNum)的所有座位价格相同。
-2. 每个地点(location)仅对应一个酒店或租车点，同一地点的所有房间或车辆价格相同。
-3. 每位顾客不得重复预订同一组资源 (resvType, resvKey)。
+2. 每个地点(location)仅对应一个酒店或汽车租赁点，同一地点的所有房间或车辆价格相同。
 
 系统组成：
 1. 资源管理器 (Resource Manager, RM)：负责数据的增删改查，封装底层数据访问逻辑，实现数据持久化。
@@ -45,9 +47,9 @@
 ```bash
 .
 ├── README.md                          项目说明与使用指南(本文件)
-├── .env                               环境配置
+├── .env                               配置文件
 ├── data                               数据文件夹
-│   ├── database                       数据库
+│   ├── database                       数据库(存储最终的数据库文件)
 │   │   ├── CARS.json                  汽车资源表数据
 │   │   ├── FLIGHTS.json               航班资源表数据
 │   │   ├── HOTELS.json                酒店资源表数据
@@ -62,7 +64,7 @@
 │   │   │   └── WC.log                 流程控制器日志
 │   │   ├── ...                        历史运行批次
 │   │   └── SystemTester.log           测试执行器综合日志
-│   └── wal_logs                       预写式日志(WAL)，用于崩溃恢复
+│   └── wal_logs                       预写日志(用于崩溃恢复)
 │       ├── RM_CARS.json               汽车RM各事务的prepared快照
 │       ├── RM_FLIGHTS.json            航班RM各事务的prepared快照
 │       ├── RM_HOTELS.json             酒店RM各事务的prepared快照
@@ -70,23 +72,23 @@
 │       ├── TM.json                    TM各事务状态及其RM连接情况
 │       └── WC.json                    WC的活跃事务记录
 ├── docs                               存储一些文档
-│   └── ...                            包括项目分工说明、项目技术报告(同README.md)等文件
+│   └── ...                            包括项目分工说明、项目技术报告(同README.md)、项目要求PPT等文件
 ├── run                                脚本文件夹
-│   ├── run_client_demo.sh             运行客户端示例流程
+│   ├── run_client_ui.sh               可视化客户端界面
 │   ├── run_system_start.sh            启动全部服务(WC, TM, RMs)
-│   └── run_system_tester.sh           扫描tests目录批量执行用例
+│   └── run_system_tester.sh           系统测试
 ├── src                                源代码
-│   ├── ClientDemo.py                  客户端Demo：演示一笔完整事务
-│   ├── SystemStart.py                 系统启动守护：启动/监测/优雅退出
-│   ├── SystemTester.py                脚本化多线程系统测试器
-│   ├── client
-│   │   ├── Client.py                  客户端封装：对WC的HTTP调用 + 异常自动abort
+│   ├── ClientUI.py                    可视化客户端界面
+│   ├── SystemStart.py                 启动全部服务(WC, TM, RMs)
+│   ├── SystemTester.py                系统测试
+│   ├── client                         客户端层
+│   │   ├── Client.py                  客户端封装：对WC的HTTP调用+异常自动abort
 │   │   └── System.py                  系统控制器：启动/停止/健康检查/故障注入
-│   ├── service
-│   │   ├── ResourceManager.py         资源管理器RM：行级CoW+锁+WAL，2PC参与方
-│   │   ├── TransactionManager.py      事务管理器TM：集中式2PC协调器+WAL
-│   │   └── WorkflowController.py      流程控制器WC：业务校验与编排，转发到RM/TM
-│   └── storage
+│   ├── service                        服务器层
+│   │   ├── ResourceManager.py         资源管理器RM
+│   │   ├── TransactionManager.py      事务管理器TM
+│   │   └── WorkflowController.py      流程控制器WC
+│   └── storage                        存储层
 │       ├── Database.py                轻量表/行抽象(Table/Row)，物理持久化
 │       ├── LockManager.py             行级读写锁与死锁超时
 │       └── Snapshot.py                事务快照(CoW缓冲)，提交/回滚逻辑
@@ -99,34 +101,37 @@
 操作系统：Ubuntu 22.04.5 LTS
 
 1. 配置Python的conda环境：
-
-    ```bash
-    conda create -n ddbs2025 python=3.11 -y # 删除：conda env remove --name ddbs2025
-    conda activate ddbs2025
-    pip install fastapi requests dotenv uvicorn
-    ```
-
-2. 在 `./.env` 中将 `PJ_DIR` 修改为项目文件夹的绝对路径
-
-3. 在命令行进入项目文件夹可以运行以下命令：
-
-    * 启动全部服务(WC, TM, RMs)
-      ```bash
-      bash run/run_system_start.sh
-      ```
-      * 按 `Ctrl+C` 即可终止
-
-    * 运行客户端示例流程
-      ```bash
-      bash run/run_client_demo.sh
-      ```
-      * 必须在 `run_system_start.sh` 已运行的情况下才有效
-
-    * 运行客户端示例流程
-      ```bash
-      bash run/run_system_tester.sh
-      ```
-      * 可以独立运行
+   ```bash
+   conda create -n ddbs2025 python=3.11 -y # 删除：conda env remove --name ddbs2025
+   conda activate ddbs2025
+   pip install requests fastapi uvicorn jinja2 dotenv
+   ```
+   * 之后每次运行前，先要激活conda环境
+     ```bash
+     conda activate ddbs2025
+     ```
+2. 在 `.env` 配置文件中将 `PJ_DIR` 修改为项目文件夹的绝对路径
+3. 在命令行进入项目文件夹可以进行以下操作：
+   * 系统启动与可视化客户端界面
+     1. 启动全部服务(WC, TM, RMs)
+        ```bash
+        bash run/run_system_start.sh
+        ```
+        * 运行前不能有8001-8006的端口占用(或在 `.env` 配置文件中配置本机可用端口)
+        * 按 `Ctrl+C` 即可终止
+     2. 可视化客户端界面
+        ```bash
+        bash run/run_client_demo.sh
+        ```
+        * 运行前不能有8007的端口占用(或在 `.env` 配置文件中配置本机可用端口)
+        * 按 `Ctrl+C` 即可终止
+        * 必须在 `run_system_start.sh` 已运行的情况下才有效
+        * 在 `http://127.0.0.1:8007` 访问客户端
+   * 系统测试
+     ```bash
+     bash run/run_system_tester.sh
+     ```
+     * 必须独立运行，需停止 `run_system_start.sh` (避免端口占用冲突)
 
 
 # 项目细节
@@ -186,17 +191,14 @@
 类 `ResourceManager` 负责协调单表的数据操作与事务管理
 
 * **接口**
-
   * 向流程控制器(Workflow Controller, WC)提供 CURD 接口，不检查业务合法性，由 WC 保证逻辑正确性
   * 向事务管理器(Transaction Manager, TM)提供 `prepare()`、`commit()`、`abort()` 等接口，参与两阶段提交(2PC)
   * 提供系统调试接口 `setDieTime()`，用于模拟宕机异常并测试系统容错能力
 * **ACID**
-
   * 原子性(A)与隔离性(I)：通过快照(Snapshot)机制实现，每个事务维护独立的写时复制缓冲区；
   * 持久性(D)：通过预写日志(WAL)确保事务在准备阶段记录日志，可在系统重启后恢复；
   * 一致性(C)：由事务管理器(TM)集中协调。
 * **异常**
-
   * 死锁异常：由快照模块触发，当行级锁竞争超时
   * 宕机异常：由 `setDieTime()` 触发，在指定阶段主动终止进程
   * 其他检查异常：通过 `raise` 抛出以通知调用方
@@ -208,17 +210,14 @@
 类 `TransactionManager` 作为全局协调者负责管理所有事务的生命周期
 
 * **接口**
-
   * 向资源管理器(Resource Manager, RM)提供 `enlist()` 接口，用于在事务执行初期注册参与节点
   * 向流程控制器(Workflow Controller, WC)提供 `start()`、`commit()`、`abort()` 接口，控制事务的创建与两阶段提交
   * 提供调试接口 `setDieTime()`，在指定阶段模拟宕机异常，用于测试系统的容错恢复能力
 * **ACID**
-
   * 一致性(C)：通过集中式两阶段提交协议(2PC)实现。第一阶段发送`prepare`请求收集投票，第二阶段执行全局`commit`或`abort`；
   * 持久性(D)：通过WAL日志机制实现，所有事务状态变更立即记录至磁盘；
   * 原子性(A)与隔离性(I)由各RM局部维护。
 * **异常**
-
   * 宕机异常：由 `setDieTime()` 控制，在关键节点主动终止进程
   * 其他检查异常：通过 `raise` 抛出，通知调用方事务失败或无法注册
 
@@ -229,17 +228,14 @@
 类 `WorkflowController` 作为系统的前端控制层
 
 * **接口**
-
   * 向用户提供事务接口 `start()`、`commit()`、`abort()`，并管理活跃事务集合
   * 提供航班、酒店、汽车、客户等的 CURD 业务接口，对输入参数和业务逻辑进行合法性检查
   * 支持系统调试与恢复，通过日志文件记录活跃事务状态
 * **职责**
-
   * 封装资源管理器(Resource Manager, RM)与事务管理器(Transaction Manager, TM)的调用逻辑
   * 对外暴露 REST API，允许客户端通过 FastAPI 访问分布式事务服务
   * 在调用 RM 前执行业务约束检查，例如防止重复预订、禁止删除存在预订的航班或房间不足等情况
 * **异常**
-
   * 宕机异常：可通过 `setDieTime()` 触发模拟宕机，用于系统可靠性测试
   * 其他检查异常：在输入非法或调用失败时抛出并返回 HTTP 异常响应
 
@@ -264,32 +260,41 @@
 * 统一管理流程控制器(Workflow Controller, WC)、事务管理器(Transaction Manager, TM)及四个资源管理器(Resource Manager, RM_FLIGHTS / RM_HOTELS / RM_CARS / RM_RESERVATIONS)的启动与停止
 * 提供便捷的生命周期控制：`start()` 与 `stop()` 可单独操作组件，`startAll()` 与 `stopAll()` 一键启动或终止全系统，`waitAllAlive()` 负责检测所有服务是否启动成功
 * 支持宕机测试与容错模拟
-
   * `setDieTime()`：设置指定服务在特定阶段触发延迟宕机，用于测试 2PC 过程的恢复能力
   * `dieNow()`：立即终止指定组件或全部组件
 * 采用上下文管理协议(`__enter__` / `__exit__`)，可通过 `with System() as sys:` 自动启动与关闭所有服务
+下面是与你前面说明风格保持一致、简洁紧凑的 **UI.html 简易说明**（适合作为文档一段）：
+
+#### `UI.html`
+
+> 实现分布式旅游预订系统的浏览器可视化界面(Web UI)。
+
+该页面通过 HTML + JavaScript 构建，为客户端提供可交互的 Web 操作环境。界面由三部分组成：左上角的事务控制区提供 `start()`、`commit()`、`abort()` 按钮并实时显示当前事务编号；左下角的客户端接口区通过下拉框选择任意 `Client` 方法，自动生成所需参数输入框，并在运行后将返回结果格式化展示；右侧的数据库查看区可直接读取服务器端 JSON 存储文件，并以表格形式展示当前数据库内容，便于调试与验证一致性。
+
+页面内部使用 `fetch()` 调用 FastAPI 后端的 `/start`、`/commit`、`/abort` 与 `/api/{method}` 接口，实现对所有客户端功能的可视化封装，并支持自动填入示例参数与结果换行显示，以提升可用性和操作效率。
 
 ### `SystemStart.py`
 
 > 实现系统启动脚本(System Starter)，用于一键启动分布式事务系统的全部组件。
 
-该脚本作为系统的统一启动入口，主要功能是自动加载环境变量、初始化日志配置，并通过 `System` 类统一启动并监控所有子服务。启动后：
+作为系统的统一启动入口，主要功能是自动加载环境变量、初始化日志配置，并通过 `System` 类统一启动并监控所有子服务。启动后：
 
 * 调用 `system.startAll()` 启动所有核心组件，包括事务管理器(TM)、流程控制器(WC)以及四个资源管理器(RM_FLIGHTS、RM_HOTELS、RM_CARS、RM_RESERVATIONS)；
 * 调用 `system.waitAllAlive()` 等待各服务启动完成并通过健康检查；
 * 启动后进入主循环，使系统保持持续运行，监听用户中断信号(如 Ctrl+C)；
 * 当检测到退出信号时执行 `system.stopAll()`，安全地终止所有进程并释放资源。
 
-### `ClientDemo.py`
+### `ClientUI.py`
 
-> 实现客户端示例程序(Client Demo)，展示 `Client` 类的基本事务操作流程。
+> 实现基于 Web 的可视化客户端界面(Client Web UI)，支持事务控制、资源操作与数据库查看。
 
-该脚本是分布式旅游预订系统的前端示例，用于演示客户端与流程控制器(Workflow Controller, WC)之间的交互流程。主要流程如下：
+为分布式旅游预订系统提供了一个轻量级 Web 前端，使用 FastAPI 与 Jinja2 渲染 HTML 页面。其主要作用是将命令行方式的 `Client` 调用封装为网页操作，使用户能以图形界面进行事务管理与资源操作。核心功能如下：
 
-* 初始化客户端 `Client()` 并调用 `start()` 启动一个新事务，自动生成全局事务编号 `xid`；
-* 通过 `addFlight()` 添加航班信息、`newCustomer()` 创建新客户、`reserveFlight()` 为客户预订航班，随后调用 `queryCustomerBill()` 查询客户账单总额；
-* 成功完成所有操作后调用 `commit()` 提交事务，实现分布式一致性提交；
-* 若过程中发生异常，程序会自动调用 `abort()` 回滚事务，确保系统数据一致性。
+* 加载 `UI.html` 页面，为用户提供按钮式的事务控制界面，包括 `start()`、`commit()` 与 `abort()`，可实时显示当前事务编号 `xid`；
+* 将所有 `Client` 方法（如 `addFlight()`、`reserveItinerary()`、`queryRoomsPrice()` 等）映射为 `/api/{method}` 路由，通过动态参数输入框实现资源增删、查询与预订操作；
+* 维护一个全局共享的 `Client` 实例，使所有页面请求共享事务上下文；
+* 集成数据库查看功能，读取 `data/database/*.json` 中的真实存储内容，以表格形式呈现各表的当前数据状态，方便调试与验证系统一致性；
+* 提供轻量的 Web 服务入口（基于 Uvicorn），仅需访问浏览器即可进行完整的分布式事务操作，从而显著提升系统的可用性与可视化程度。
 
 ### `SystemTester.py`
 
@@ -300,17 +305,14 @@
 核心功能说明如下：
 
 * **自动化测试执行**
-
   * 通过 `run(script_file)` 读取测试脚本文件，自动启动系统、解析测试指令并逐行执行；
   * 每个线程代表一个独立的客户端执行流程(`Client`)，支持多线程并发、同步执行与延迟测试；
   * 在任意线程返回失败或超时(`TIMEOUT_TEST_S`)时，测试会立即中止并记录错误日志。
 * **系统管理与隔离性保障**
-
   * 每次运行前自动清理数据库目录(`DB_DIR`)与WAL日志目录(`WAL_LOGS_DIR`)，确保测试环境隔离；
   * 使用上下文管理器(`with System() as sys:`)自动启动并关闭所有分布式组件(TM、WC、RMs)；
   * 通过 `System` 模拟宕机(`dieNow` / `setDieTime`)与恢复(`reconnect`)行为，测试系统在2PC中的恢复能力。
 * **日志与结果验证**
-
   * 全程记录测试日志到 `data/runtime_logs/SystemTester.log`；
   * 若任一线程出错、异常或返回值不匹配，立即输出 ❌ 错误提示并停止测试；
   * 成功执行的脚本返回 `[PASS]`，失败返回 `[FAIL]`。
