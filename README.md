@@ -4,7 +4,13 @@
 
 本项目实现了一个基于Python与FastAPI的分布式旅游预订系统，具备完整的分布式事务处理功能。系统严格遵循ACID原则，通过两阶段提交(2PC)、严格两阶段锁协议(2PL)和预写日志(WAL)实现高一致性与可恢复性。模块化的架构设计、微服务式通信方式以及完善的自动化测试框架，具有良好的可复现性与扩展性。
 
-![ClientUI](./docs/ClientUI.png)
+* 前端展示
+
+    ![ClientUI](./docs/ClientUI.png)
+
+* 系统测试展示
+
+    ![SystemTester](./docs/SystemTester.png)
 
 # 主要贡献
 
@@ -117,21 +123,20 @@
         ```bash
         bash run/run_system_start.sh
         ```
-        * 运行前不能有8001-8006的端口占用(或在 `.env` 配置文件中配置本机可用端口)
         * 按 `Ctrl+C` 即可终止
      2. 可视化客户端界面
         ```bash
         bash run/run_client_demo.sh
         ```
-        * 运行前不能有8007的端口占用(或在 `.env` 配置文件中配置本机可用端口)
-        * 按 `Ctrl+C` 即可终止
         * 必须在 `run_system_start.sh` 已运行的情况下才有效
+        * 按 `Ctrl+C` 即可终止
         * 在 `http://127.0.0.1:8007` 访问客户端
    * 系统测试
      ```bash
      bash run/run_system_tester.sh
      ```
-     * 必须独立运行，需停止 `run_system_start.sh` (避免端口占用冲突)
+     * 必须独立运行，需要终止 `run_system_start.sh` （若存在）
+     * 最终显示 `PASS ALL TESTS!` 说明全部测试通过
 
 
 # 项目细节
@@ -377,6 +382,3 @@
 * **Sitiabt**：测试行程预订事务的中止逻辑，确保回滚后资源数量保持原状。
 * **Siticmt**：测试行程预订事务的提交路径，验证航班、房间、车辆的可用数和账单更新正确。
 * **Sitifail**：测试复合行程中部分资源不足的失败情况，验证事务整体回滚与部分提交处理逻辑。
-
-
-

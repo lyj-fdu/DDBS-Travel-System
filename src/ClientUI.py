@@ -9,26 +9,20 @@ from dotenv import load_dotenv
 from client.Client import Client
 
 load_dotenv(override=True)
-DB_DIR    = Path(os.getenv("DB_DIR",   "data/database"))
-UI_PORT   = int(os.getenv("UI_PORT",   "8007"))
+DB_DIR    = Path(os.getenv("DB_DIR", "data/database"))
+UI_PORT   = int(os.getenv("UI_PORT", "8007"))
+SRC_DIR   = Path(__file__).resolve().parent
+templates = Jinja2Templates(directory=str(SRC_DIR / "client"))
 
 app = FastAPI(title="Travel Client")
-
-# -------------------------
-# 路径设置（最关键的修改）
-# -------------------------
-BASE_DIR = Path(__file__).resolve().parent    # src/clientUI.py 所在的位置
-CLIENT_DIR = BASE_DIR / "client"              # 你的 UI.html 放在 src/client 下
-
-# 修改模板目录：指向 src/client
-templates = Jinja2Templates(directory=str(CLIENT_DIR))
 
 # 单例 Client（页面共享）
 client = Client()
 
-# -------------------------
+# ============================================================
 # 页面路由
-# -------------------------
+# ============================================================
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
     return templates.TemplateResponse(
@@ -39,9 +33,10 @@ async def index(request: Request):
         }
     )
 
-# -------------------------
+# ============================================================
 # 事务 API
-# -------------------------
+# ============================================================
+
 @app.post("/start")
 def start_txn():
     xid = client.start()
@@ -57,9 +52,10 @@ def abort_txn():
     client.abort()
     return {"success": True}
 
-# -------------------------
+# ============================================================
 # 调用 Client 的客户端接口
-# -------------------------
+# ============================================================
+
 @app.post("/api/{method}")
 async def call_method(method: str, request: Request):
     params = await request.json()
@@ -70,9 +66,10 @@ async def call_method(method: str, request: Request):
     except Exception as e:
         return {"error": str(e)}
 
-# -------------------------
+# ============================================================
 # 查看数据库文件内容
-# -------------------------
+# ============================================================
+
 @app.get("/db")
 def view_db():
     data = {}
@@ -84,9 +81,10 @@ def view_db():
     return JSONResponse(data)
 
 
-# -------------------------
-# 程序入口
-# -------------------------
+# ============================================================
+# 启动入口
+# ============================================================
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=UI_PORT)

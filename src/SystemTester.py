@@ -1,5 +1,4 @@
 import threading
-import re
 import time
 import sys
 import logging
@@ -61,7 +60,7 @@ class SystemTester:
             threads: list[threading.Thread] = []
             logging.info(f"[M] Launching {num_threads} threads.")
 
-            # === 包装线程：执行并记录结果 ===
+            # 包装线程：执行并记录结果
             def thread_wrapper(tid: str):
                 try:
                     ok = self._thread_run(tid)
@@ -76,13 +75,13 @@ class SystemTester:
                         results[tid] = False
                     self._stop_event.set()
 
-            # === 启动线程 ===
+            # 启动线程
             for i in range(1, num_threads + 1):
                 t = threading.Thread(target=thread_wrapper, args=(str(i),), daemon=True)
                 t.start()
                 threads.append(t)
 
-            # === 轮询 join：发现 stop 就提前退出 ===
+            # 轮询 join：发现 stop 就提前退出
             start_time = time.time()
             while True:
                 # 检查是否所有线程结束
@@ -114,7 +113,7 @@ class SystemTester:
                 # 间歇性等待（避免CPU空转）
                 time.sleep(0.1)
 
-            # === 全部结束后，汇总结果 ===
+            # 全部结束后，汇总结果
             if any(v is False for v in results.values()):
                 logging.error(f"❌[M] Thread failures: {[k for k, v in results.items() if not v]}")
                 return False
@@ -155,12 +154,9 @@ class SystemTester:
                             self.system.waitAllAlive()
                         else:
                             if who.startswith("RM"):
-                                match = re.match(r"RM(\w+)", who)
-                                if match:
-                                    rm_service = match.group(1).upper()
-                                    who = f"RM_{rm_service}"
-                                    if who == "RM_ROOMS":
-                                        who = "RM_HOTELS"
+                                who = f"RM_{who[2:]}".upper()
+                                if who == "RM_ROOMS":
+                                    who = "RM_HOTELS"
                             logging.info(f"[{tid}] system.start([{who}])")
                             self.system.start(who)
                             logging.info(f"[{tid}] system.waitAlive([{who}])")
@@ -247,7 +243,7 @@ class SystemTester:
                             parts = next_line.split()
                             action = parts[1]
 
-                            # ---- 返回与异常验证 ----
+                            # 返回与异常验证
                             if action == "return":
                                 if ret_exc:
                                     if len(parts) > 2:
@@ -345,22 +341,27 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: python SystemTester.py <script_dir>")
         sys.exit(1)
-    (Path(RUNTIME_LOGS_DIR) / "SystemTester.log").unlink(missing_ok=True)
+    log_file = Path(RUNTIME_LOGS_DIR) / "SystemTester.log"
+    log_file.unlink(missing_ok=True)
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    log_file.touch()
     logging.basicConfig(
         level=getattr(logging, "INFO"),
         format="%(levelname)s:     [%(asctime)s] %(message)s",
         handlers=[
-            logging.FileHandler(Path(RUNTIME_LOGS_DIR) / "SystemTester.log", mode="a", encoding="utf-8"),
+            logging.FileHandler(log_file, mode="a", encoding="utf-8"),
         ]
     )
     tester = SystemTester()
     script_dir = Path(sys.argv[1])
+    cnt = 0
     for script_path in script_dir.glob("*"):
         if not script_path.is_file():
             continue
+        cnt += 1
         name = script_path.name
         ok = tester.run(script_path)
         print(f"[{'PASS' if ok else 'FAIL'}] {name}")
         if not ok:
             sys.exit(1)
-    print("PASS ALL TESTS!")
+    print(f"PASS ALL TESTS! ({cnt}/{cnt})")
