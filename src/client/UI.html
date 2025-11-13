@@ -26,7 +26,7 @@
             padding: 10px;
             border-radius: 6px;
             font-size: 13px;
-            white-space: pre-wrap;     /* 关键：自动换行 */
+            white-space: pre-wrap;
             word-wrap: break-word;
         }
         .section {
@@ -38,8 +38,10 @@
         }
         .layout {
             display: grid;
+
             grid-template-columns: 1fr 1.3fr;
-            grid-template-rows: 220px 1fr;
+            grid-template-rows: 130px 1fr;
+
             gap: 12px;
         }
 
@@ -63,6 +65,10 @@
         table th {
             background: #f0f0f0;
         }
+
+        #result-container {
+            margin-top: 20px;
+        }
     </style>
 </head>
 
@@ -76,7 +82,9 @@
             <button onclick="callAPI('/start')">Start</button>
             <button onclick="callAPI('/commit')">Commit</button>
             <button onclick="callAPI('/abort')">Abort</button>
-            <p style="margin-top:8px;">Current XID: <span id="xid">None</span></p>
+            <p style="margin-top:8px;">
+                Current XID: <span id="xid">None</span>
+            </p>
         </div>
 
         <div class="section" id="ci">
@@ -90,7 +98,6 @@
             <div id="inputArea"></div>
 
             <button onclick="runMethod()">Run</button>
-            <pre id="result"></pre>
         </div>
 
         <div class="section" id="dbv">
@@ -101,8 +108,13 @@
 
     </div>
 
+    <div id="result-container">
+        <pre id="result"></pre>
+    </div>
+
 <script>
-/* ======================== 方法列表 ======================== */
+
+/* 方法列表 */
 const clientMethods = [
     "addFlight", "deleteFlight",
     "addRooms", "deleteRooms",
@@ -118,24 +130,7 @@ const clientMethods = [
     "reserveItinerary"
 ];
 
-/* ============= 参数模板（示例自动填充） ============= */
-const exampleValues = {
-    flightNum: "CA100",
-    numSeats: 100,
-    price: 500,
-
-    location: "SFO",
-    numRooms: 50,
-    numCars: 30,
-
-    custName: "Alice",
-
-    flightNumList: "347,3471",
-    needCar: "true",
-    needRoom: "false"
-};
-
-/* --- 参数定义 --- */
+/* 方法参数 */
 const methodArgs = {
     addFlight: ["flightNum", "numSeats", "price"],
     deleteFlight: ["flightNum"],
@@ -161,15 +156,29 @@ const methodArgs = {
     reserveItinerary: ["custName", "flightNumList", "location", "needCar", "needRoom"]
 };
 
-/* ======================== 初始化方法列表 ======================== */
-window.onload = () => {
-    const sel = document.getElementById("apiSelect");
-    clientMethods.forEach(m => {
-        sel.innerHTML += `<option>${m}</option>`;
-    });
+/* 自动参数填充 */
+const exampleValues = {
+    flightNum: "CA100",
+    numSeats: 100,
+    price: 500,
+
+    location: "SFO",
+    numRooms: 50,
+    numCars: 30,
+
+    custName: "Alice",
+
+    flightNumList: "347,3471",
+    needCar: "true",
+    needRoom: "false"
 };
 
-/* ======================== 渲染输入框（含示例值） ======================== */
+/* init */
+window.onload = () => {
+    const sel = document.getElementById("apiSelect");
+    clientMethods.forEach(m => sel.innerHTML += `<option>${m}</option>`);
+};
+
 function renderInputs() {
     const method = document.getElementById("apiSelect").value;
     const div = document.getElementById("inputArea");
@@ -185,7 +194,7 @@ function renderInputs() {
     });
 }
 
-/* ======================== 执行 API ======================== */
+/* Client API */
 async function runMethod() {
     const method = document.getElementById("apiSelect").value;
     const inputs = document.querySelectorAll("#inputArea input");
@@ -209,23 +218,38 @@ async function runMethod() {
         body: JSON.stringify(params)
     });
 
-    const data = await res.json();
-    document.getElementById("result").textContent =
-        JSON.stringify(data, null, 2);
+    showResult(await res.json());
 }
 
-/* ======================== Transaction Control ======================== */
+/* Transaction */
 async function callAPI(endpoint) {
     const res = await fetch(endpoint, { method: "POST" });
     const data = await res.json();
 
-    document.getElementById("result").textContent =
-        JSON.stringify(data, null, 2);
+    showResult(data);
 
-    if (data.xid) document.getElementById("xid").textContent = data.xid;
+    const xidSpan = document.getElementById("xid");
+
+    if (endpoint === "/start" && data.xid) {
+        xidSpan.textContent = data.xid;
+    }
+
+    if (endpoint === "/commit" && data.success) {
+        xidSpan.textContent = xidSpan.textContent + " (committed)";
+    }
+
+    if (endpoint === "/abort" && data.success) {
+        xidSpan.textContent = xidSpan.textContent + " (aborted)";
+    }
 }
 
-/* ======================== Database Viewer ======================== */
+/* output */
+function showResult(data) {
+    document.getElementById("result").textContent =
+        JSON.stringify(data, null, 2);
+}
+
+/* Database Viewer */
 async function loadDB() {
     const res = await fetch("/db");
     const data = await res.json();
@@ -251,9 +275,7 @@ async function loadDB() {
         rows.forEach(row => {
             html += "<tr>";
             keys.forEach(k => {
-                const v = Array.isArray(row[k])
-                    ? JSON.stringify(row[k])
-                    : row[k];
+                const v = Array.isArray(row[k]) ? JSON.stringify(row[k]) : row[k];
                 html += `<td>${v}</td>`;
             });
             html += "</tr>";
